@@ -1,18 +1,13 @@
-# mini-fars (Stage 2: Plus-assisted, no stubs)
+# mini-fars (generic, Codex plan-mode)
 
-Goal: you provide ONLY an idea markdown file. `mini-fars bundle` produces a prompt you paste into ChatGPT (Codex).
-Codex returns a unified diff patch that **creates the experiment code from scratch**. Then you apply and run locally.
+User provides only an **idea.md**. `mini-fars bundle` generates a **prompt bundle**.
+Paste the prompt into the **local Codex app** (plan mode + agent mode).
+Codex will:
+1) create `bundles/<id>/plan.generated.yaml` (generic schema)
+2) implement the experiment code in the repo
+3) ensure `mini-fars run --bundle bundles/<id>` works under the specified walltime
 
-This repo intentionally includes only:
-- the `mini-fars` CLI (bundle/apply/run)
-- a plan template
-- your idea file(s)
-
-Codex will create a new package (default: `minifars_exp`) containing:
-- the Laplace 1D SOR solver
-- evaluation vs analytic solution
-- plot output
-- `python -m minifars_exp.run --config <plan>` entrypoint
+No API key needed (Stage-2).
 
 ## Quickstart
 
@@ -23,14 +18,23 @@ pip install -e .
 
 git init
 git add .
-git commit -m "mini-fars skeleton (no stubs)"
+git commit -m "mini-fars scaffold"
 
-mini-fars bundle --idea ideas/laplace_sor.md
-# open bundles/<id>/prompt.md, paste into ChatGPT Codex
-# save Codex diff into bundles/<id>/patch.diff
+mini-fars bundle --idea ideas/example_idea.md
 
-mini-fars apply --bundle bundles/<id>
+# Paste bundles/<id>/prompt.md into local Codex app.
+# IMPORTANT: run Codex in *plan mode first*, then let it implement.
+
 mini-fars run   --bundle bundles/<id>
+mini-fars check --bundle bundles/<id>
 ```
 
-Outputs go to `runs/<run_id>/`.
+Outputs should be written by your experiment code under:
+- runs/<run_id>/metrics.json
+- runs/<run_id>/report.md
+- runs/<run_id>/figures/*.png (optional but recommended)
+
+## How `mini-fars run` works
+
+It reads `bundles/<id>/plan.generated.yaml` and executes `run.command` (a shell command)
+with a hard timeout equal to `run.walltime_minutes`.

@@ -1,19 +1,19 @@
 from __future__ import annotations
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict
 import yaml
-import time
 
 def load_yaml(path: str | Path) -> Dict[str, Any]:
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
 
-def save_yaml(obj: Dict[str, Any], path: str | Path) -> None:
+def save_text(s: str, path: str | Path) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
-        yaml.safe_dump(obj, f, sort_keys=False)
+        f.write(s)
 
 def save_json(obj: Any, path: str | Path) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
