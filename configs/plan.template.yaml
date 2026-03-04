@@ -1,0 +1,25 @@
+run:
+  name: "laplace1d_sor_cpu"
+  seed: 0
+  walltime_minutes: 2
+  device: "cpu"
+
+problem:
+  kind: "laplace_1d"
+  domain: [0.0, 1.0]
+  bc:
+    u0: 0.0
+    u1: 1.0
+
+discretization:
+  N: 201          # grid points
+  scheme: "2nd_order_fd"
+
+solver:
+  method: "SOR"
+  omega: 1.8
+  tol: 1.0e-10
+  max_iter: 20000
+
+outputs:
+  plot: true
