@@ -4,6 +4,7 @@ import json
 import hashlib
 import subprocess
 
+from .idea_milestones import extract_idea_milestones
 from .utils import now_id, save_text
 
 EXCLUDE_DIRS = {".venv", "__pycache__", "runs", "bundles", ".git"}
@@ -62,6 +63,7 @@ notes: <string>                    # optional
 
 def build_prompt(repo_root: Path, idea_text: str, bundle_rel: str) -> str:
     tree = repo_tree(repo_root)
+    user_milestones = extract_idea_milestones(idea_text)
 
     # Strongly pin locations so Codex doesn't restructure the repo.
     allowed_create = [
@@ -126,21 +128,52 @@ def build_prompt(repo_root: Path, idea_text: str, bundle_rel: str) -> str:
     parts.append("")
     parts.append("## Plan requirements (important)")
     parts.append("The generated plan MUST include a `milestones` section.")
-    parts.append("Use 2-3 milestones so development proceeds incrementally.")
+    parts.append("Use incremental milestones so development proceeds one step at a time.")
     parts.append("")
-    parts.append("Recommended milestone structure:")
-    parts.append("1) M1_plan")
-    parts.append("   - Goal: produce a valid plan.generated.yaml and set run.command.")
-    parts.append("   - Verification: YAML loads successfully.")
-    parts.append("")
-    parts.append("2) M2_minimal_run")
-    parts.append("   - Goal: implement a minimal runnable experiment.")
-    parts.append("   - Verification: `mini-fars run` and `mini-fars check` succeed.")
-    parts.append("")
-    parts.append("3) M3_quality")
-    parts.append("   - Goal: improve experiment quality and diagnostics.")
-    parts.append("   - Verification: same checks plus metrics/plots improvements.")
-    parts.append("")
+    if user_milestones:
+        parts.append("The user idea includes problem-specific milestones; these are REQUIRED.")
+        parts.append("You MUST preserve them one-by-one in `plan.milestones`.")
+        parts.append("Milestone ID contract (strict):")
+        parts.append("- First milestone MUST be `M1_plan`.")
+        parts.append("- Then add exactly one milestone per user milestone using IDs `U1`, `U2`, ... in user order.")
+        parts.append("- Do NOT merge multiple user milestones into one.")
+        parts.append("- Do NOT skip any user milestone.")
+        parts.append("- If a user milestone has verify conditions, your `verify` commands MUST explicitly assert them.")
+        parts.append("")
+        parts.append("Required milestone structure for this idea:")
+        parts.append("1) M1_plan")
+        parts.append("   - Goal: produce a valid plan.generated.yaml and set run.command.")
+        parts.append("   - Verification: YAML loads successfully.")
+        for i, ms in enumerate(user_milestones, start=1):
+            parts.append("")
+            parts.append(f"{i + 1}) U{i}  (maps to user milestone: {ms.title})")
+            if ms.goal:
+                parts.append(f"   - User goal: {ms.goal}")
+            if ms.depends_on:
+                parts.append(f"   - User depends_on: {ms.depends_on}")
+            if ms.deliverables:
+                parts.append(f"   - User deliverables: {ms.deliverables}")
+            if ms.verify:
+                parts.append("   - User verify conditions that MUST be enforced:")
+                for cond in ms.verify:
+                    parts.append(f"     - {cond}")
+            else:
+                parts.append("   - Add at least one concrete verify command for this milestone.")
+        parts.append("")
+    else:
+        parts.append("Recommended milestone structure:")
+        parts.append("1) M1_plan")
+        parts.append("   - Goal: produce a valid plan.generated.yaml and set run.command.")
+        parts.append("   - Verification: YAML loads successfully.")
+        parts.append("")
+        parts.append("2) M2_minimal_run")
+        parts.append("   - Goal: implement a minimal runnable experiment.")
+        parts.append("   - Verification: `mini-fars run` and `mini-fars check` succeed.")
+        parts.append("")
+        parts.append("3) M3_quality")
+        parts.append("   - Goal: improve experiment quality and diagnostics.")
+        parts.append("   - Verification: same checks plus metrics/plots improvements.")
+        parts.append("")
     parts.append("Each milestone must include:")
     parts.append("- id")
     parts.append("- goal")
