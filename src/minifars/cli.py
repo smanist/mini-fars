@@ -24,7 +24,7 @@ def main():
     ap_c.set_defaults(cmd="check")
 
     args = ap.parse_args()
-    repo_root = Path(__file__).resolve().parents[3]
+    repo_root = Path.cwd()
 
     if args.cmd == "bundle":
         bdir = make_bundle(repo_root, idea_path=Path(args.idea), bundles_root=repo_root / "bundles")
