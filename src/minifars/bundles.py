@@ -35,6 +35,7 @@ run:
   walltime_minutes: <int>          # hard timeout enforced by mini-fars
   workdir: <string|null>           # optional, default repo root
   command: <string>                # REQUIRED: shell command executed by mini-fars run
+  expected_exit_code: <int>        # optional, default 0
   env: {KEY: VALUE, ...}           # optional environment variables
 
 artifacts:
@@ -55,29 +56,63 @@ notes: <string>                    # optional
 def build_prompt(repo_root: Path, idea_text: str, bundle_rel: str) -> str:
     tree = repo_tree(repo_root)
 
+    # Strongly pin locations so Codex doesn't restructure the repo.
+    allowed_create = [
+        "src/minifars_exp/**",
+        f"{bundle_rel}/plan.generated.yaml",
+    ]
+    allowed_edit = [
+        "src/minifars/**",  # only if necessary for integration
+        f"{bundle_rel}/plan.generated.yaml",
+    ]
+    forbidden_edit = [
+        "pyproject.toml",
+        "src/minifars/bundles.py",
+        "src/minifars/runner.py",
+        "src/minifars/cli.py",
+    ]
+
     parts = []
     parts.append("You are Codex running locally and you CAN edit the repository files directly.")
     parts.append("")
-    parts.append("## Objective")
-    parts.append("Given the user's idea, do TWO steps:")
-    parts.append("A) In *plan mode*, create a generic plan file at:")
-    parts.append(f"   {bundle_rel}/plan.generated.yaml")
-    parts.append("   using the schema below (you may add extra fields, but must include run.command and run.walltime_minutes).")
-    parts.append("B) Implement the experiment code so that running `mini-fars run --bundle " + bundle_rel + "` succeeds.")
+    parts.append("## Objective (must follow exactly)")
+    parts.append("You must do TWO phases in order:")
+    parts.append(f"PHASE A (plan mode): Create `{bundle_rel}/plan.generated.yaml` using the schema below.")
+    parts.append("PHASE B (implementation): Implement the experiment code so that `mini-fars run --bundle "
+                 + bundle_rel + "` succeeds.")
     parts.append("")
     parts.append("## Hard constraints")
-    parts.append("- Must run on CPU.")
-    parts.append("- run.walltime_minutes MUST be 2 (unless user explicitly requests otherwise).")
+    parts.append("- CPU only.")
+    parts.append("- run.walltime_minutes MUST be 2 unless the user explicitly requests otherwise in the idea.")
     parts.append("- The experiment itself should typically finish in <= 20 seconds.")
-    parts.append("- Keep dependencies minimal. Prefer stdlib. If needed, add numpy/matplotlib only (but do NOT edit pyproject.toml unless absolutely necessary).")
+    parts.append("- Keep dependencies minimal; prefer stdlib. If needed, you MAY use numpy/matplotlib, but:")
+    parts.append("  - DO NOT edit pyproject.toml unless absolutely required.")
+    parts.append("")
+    parts.append("## Allowed file operations (VERY IMPORTANT)")
+    parts.append("You MAY CREATE ONLY these paths:")
+    for p in allowed_create:
+        parts.append(f"- {p}")
+    parts.append("You MAY EDIT ONLY these paths (and only if necessary):")
+    for p in allowed_edit:
+        parts.append(f"- {p}")
+    parts.append("You MUST NOT edit these files:")
+    for p in forbidden_edit:
+        parts.append(f"- {p}")
+    parts.append("")
+    parts.append("## Required integration contract")
+    parts.append("Your implementation MUST provide a runnable entrypoint referenced by plan.run.command.")
+    parts.append("Recommendation: create `src/minifars_exp/run_experiment.py` and set:")
+    parts.append(f"- run.command: `python -m minifars_exp.run_experiment --config {bundle_rel}/plan.generated.yaml`")
     parts.append("")
     parts.append("## Required outputs")
-    parts.append("Your experiment MUST write outputs to: runs/<run_id>/")
-    parts.append("- metrics.json  (JSON dict with numeric scalars)")
-    parts.append("- report.md     (human-readable summary, include the command used and key metrics)")
-    parts.append("- figures/*.png (optional but recommended)")
+    parts.append("Your experiment MUST create a new run directory:")
+    parts.append("- runs/<run_id>/")
+    parts.append("And write at least:")
+    parts.append("- runs/<run_id>/metrics.json   (JSON dict with numeric scalars)")
+    parts.append("- runs/<run_id>/report.md      (summary: plan + command + key results)")
+    parts.append("- runs/<run_id>/figures/*.png  (optional but recommended)")
     parts.append("")
-    parts.append("## plan schema")
+    parts.append("## Plan schema (PHASE A)")
     parts.append("```yaml")
     parts.append(PLAN_SCHEMA_DOC.rstrip())
     parts.append("```")
@@ -88,14 +123,17 @@ def build_prompt(repo_root: Path, idea_text: str, bundle_rel: str) -> str:
     parts.append("## Repo tree (paths)")
     parts.append("\n".join(tree))
     parts.append("")
-    parts.append("## Implementation guidance (strongly recommended)")
-    parts.append("- Create a new package under `src/exp/` or `src/minifars_exp/` with a runnable module, e.g. `python -m exp.main --config <plan_path>`.")
-    parts.append("- In plan.generated.yaml set run.command accordingly, using the bundle's plan path.")
-    parts.append("- Use deterministic seeds; write a run_id timestamp; ensure directories exist.")
-    parts.append("- Add a tiny self-test or smoke test if helpful.")
+    parts.append("## Implementation guidelines (PHASE B)")
+    parts.append("- The plan schema is generic: you may create any experiment described in the idea.")
+    parts.append("- Ensure determinism: fixed seed if applicable.")
+    parts.append("- Use robust file I/O: mkdir(parents=True, exist_ok=True).")
+    parts.append("- Prefer a small, clean implementation (few files).")
     parts.append("")
-    parts.append("## Finish")
-    parts.append("After writing the plan and code, run the command locally and fix any errors.")
+    parts.append("## Final verification (MANDATORY)")
+    parts.append("After implementing, run these commands and fix issues until they succeed:")
+    parts.append(f"1) mini-fars run --bundle {bundle_rel}")
+    parts.append(f"2) mini-fars check --bundle {bundle_rel}")
+    parts.append("")
     parts.append("Proceed to edit the repository directly. Do NOT output a patch.")
     return "\n".join(parts)
 
