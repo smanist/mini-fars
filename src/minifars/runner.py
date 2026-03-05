@@ -26,4 +26,10 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
         env = {**os.environ, **{k: str(v) for k, v in env_map.items()}}
 
     timeout_sec = int(wall * 60 + 10)
-    subprocess.run(cmd, cwd=cwd, shell=True, check=True, timeout=timeout_sec, env=env)
+    p = subprocess.run(cmd, cwd=cwd, shell=True, timeout=timeout_sec, env=env)
+
+    expected = int(run.get("expected_exit_code", 0))
+    if p.returncode != expected:
+        raise RuntimeError(
+            f"Command returned {p.returncode}, expected {expected}"
+        )
