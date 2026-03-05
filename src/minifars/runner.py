@@ -1,8 +1,10 @@
 from __future__ import annotations
+
+import os
 import subprocess
 from pathlib import Path
 
-from .utils import load_yaml
+from .utils import load_yaml, now_id
 
 def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
     plan_path = bundle_dir / "plan.generated.yaml"
@@ -16,20 +18,70 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
     if not cmd or not isinstance(cmd, str):
         raise ValueError("plan.run.command must be a non-empty string shell command.")
 
+    expected = int(run.get("expected_exit_code", 0))
+
     workdir = run.get("workdir", None)
-    cwd = str(repo_root if not workdir else (repo_root / workdir))
+    cwd_path = repo_root if not workdir else (repo_root / workdir)
+    cwd = str(cwd_path)
 
     env = None
     env_map = run.get("env", None)
     if isinstance(env_map, dict):
-        import os
         env = {**os.environ, **{k: str(v) for k, v in env_map.items()}}
 
     timeout_sec = int(wall * 60 + 10)
-    p = subprocess.run(cmd, cwd=cwd, shell=True, timeout=timeout_sec, env=env)
 
-    expected = int(run.get("expected_exit_code", 0))
-    if p.returncode != expected:
+    # Create a run log in runs/ so failures are debuggable.
+    runs_dir = repo_root / plan.get("artifacts", {}).get("runs_dir", "runs")
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    runner_log = runs_dir / f"runner_{now_id()}.log"
+
+    print("=" * 80)
+    print("mini-fars run")
+    print(f"plan:      {plan_path}")
+    print(f"cwd:       {cwd_path.resolve()}")
+    print(f"walltime:  {wall} min  (timeout={timeout_sec}s)")
+    print(f"expected:  exit_code={expected}")
+    print(f"command:   {cmd}")
+    print(f"log:       {runner_log.resolve()}")
+    print("=" * 80)
+
+    # Stream output to terminal and also write to file.
+    with open(runner_log, "w", encoding="utf-8") as f:
+        f.write(f"plan: {plan_path}\n")
+        f.write(f"cwd: {cwd_path.resolve()}\n")
+        f.write(f"walltime_minutes: {wall}\n")
+        f.write(f"timeout_sec: {timeout_sec}\n")
+        f.write(f"expected_exit_code: {expected}\n")
+        f.write(f"command: {cmd}\n")
+        f.write("=" * 80 + "\n\n")
+        f.flush()
+
+        p = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            shell=True,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+
+        try:
+            assert p.stdout is not None
+            for line in p.stdout:
+                print(line, end="")
+                f.write(line)
+            rc = p.wait(timeout=timeout_sec)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            f.write("\n[TIMEOUT] Process exceeded timeout.\n")
+            raise RuntimeError(f"Command timed out after {timeout_sec}s (see {runner_log})")
+        finally:
+            f.flush()
+
+    if rc != expected:
         raise RuntimeError(
-            f"Command returned {p.returncode}, expected {expected}"
+            f"Command returned {rc}, expected {expected}. See log: {runner_log}"
         )
