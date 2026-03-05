@@ -73,11 +73,6 @@ def main():
     args = ap.parse_args()
     repo_root = Path.cwd()
 
-    if args.cmd == "auto":
-        run_dir = auto_bundle(repo_root, bdir, max_retries_per_milestone=args.retries)
-        print(f"AUTO complete. Logs: {run_dir}")
-        return
-
     if args.cmd == "bundle":
         bdir = make_bundle(repo_root, idea_path=Path(args.idea), bundles_root=repo_root / "bundles")
         print(f"Bundle created: {bdir}")
@@ -87,6 +82,11 @@ def main():
     bdir = Path(args.bundle)
     if not bdir.is_absolute():
         bdir = repo_root / bdir
+
+    if args.cmd == "auto":
+        run_dir = auto_bundle(repo_root, bdir, max_retries_per_milestone=args.retries)
+        print(f"AUTO complete. Logs: {run_dir}")
+        return
 
     if args.cmd == "codex":
         prompt_path = bdir / "prompt.md"
