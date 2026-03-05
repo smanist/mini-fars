@@ -39,12 +39,19 @@ run:
   env: {KEY: VALUE, ...}           # optional environment variables
 
 artifacts:
-  runs_dir: "runs"                 # where the experiment should write outputs
+  runs_dir: "runs"
   required_files:
     - "metrics.json"
     - "report.md"
   optional_globs:
     - "figures/*.png"
+
+milestones:                         # optional but recommended
+  - id: <string>
+    goal: <string>
+    verify:                         # list of shell commands to run locally
+      - <string>
+    retry_hint: <string>            # optional: what to tell Codex when verify fails
 
 # Free-form sections that Codex can define:
 experiment: {...}                  # problem definition, data, model, etc.
@@ -116,6 +123,29 @@ def build_prompt(repo_root: Path, idea_text: str, bundle_rel: str) -> str:
     parts.append("```yaml")
     parts.append(PLAN_SCHEMA_DOC.rstrip())
     parts.append("```")
+    parts.append("")
+    parts.append("## Plan requirements (important)")
+    parts.append("The generated plan MUST include a `milestones` section.")
+    parts.append("Use 2-3 milestones so development proceeds incrementally.")
+    parts.append("")
+    parts.append("Recommended milestone structure:")
+    parts.append("1) M1_plan")
+    parts.append("   - Goal: produce a valid plan.generated.yaml and set run.command.")
+    parts.append("   - Verification: YAML loads successfully.")
+    parts.append("")
+    parts.append("2) M2_minimal_run")
+    parts.append("   - Goal: implement a minimal runnable experiment.")
+    parts.append("   - Verification: `mini-fars run` and `mini-fars check` succeed.")
+    parts.append("")
+    parts.append("3) M3_quality")
+    parts.append("   - Goal: improve experiment quality and diagnostics.")
+    parts.append("   - Verification: same checks plus metrics/plots improvements.")
+    parts.append("")
+    parts.append("Each milestone must include:")
+    parts.append("- id")
+    parts.append("- goal")
+    parts.append("- verify (list of shell commands)")
+    parts.append("- retry_hint (optional guidance for fixing failures)")
     parts.append("")
     parts.append("## User idea")
     parts.append(idea_text.strip())

@@ -4,6 +4,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .auto import auto_bundle
 from .bundles import make_bundle
 from .runner import run_bundle
 from .checks import latest_run_dir, check_run
@@ -47,6 +48,11 @@ def main():
     ap = argparse.ArgumentParser(prog="mini-fars")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    ap_a = sub.add_parser("auto", help="Run Codex+verification milestones automatically (writes codex logs under runs/auto_*/).")
+    ap_a.add_argument("--bundle", required=True)
+    ap_a.add_argument("--retries", type=int, default=2)
+    ap_a.set_defaults(cmd="auto")
+
     ap_b = sub.add_parser("bundle", help="Generate bundles/<id>/prompt.md for local Codex (plan+build).")
     ap_b.add_argument("--idea", required=True)
     ap_b.set_defaults(cmd="bundle")
@@ -66,6 +72,11 @@ def main():
 
     args = ap.parse_args()
     repo_root = Path.cwd()
+
+    if args.cmd == "auto":
+        run_dir = auto_bundle(repo_root, bdir, max_retries_per_milestone=args.retries)
+        print(f"AUTO complete. Logs: {run_dir}")
+        return
 
     if args.cmd == "bundle":
         bdir = make_bundle(repo_root, idea_path=Path(args.idea), bundles_root=repo_root / "bundles")

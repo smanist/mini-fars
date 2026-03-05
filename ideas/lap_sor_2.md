@@ -27,3 +27,4 @@
 ## Notes
 - Default grid for M1: N=201. For convergence: N in {51,101,201,401}.
 - ω sweep for M2: {1.0,1.3,1.6,1.8,1.9}.
+- Use semilogy in convergence plots.
