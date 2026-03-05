@@ -147,6 +147,8 @@ def build_prompt(repo_root: Path, idea_text: str, bundle_rel: str) -> str:
     parts.append("- verify (list of shell commands)")
     parts.append("- retry_hint (optional guidance for fixing failures)")
     parts.append("")
+    parts.append("Do NOT attempt to complete all milestones at once.")
+    parts.append("Focus only on the current milestone and make verification pass.")
     parts.append("## User idea")
     parts.append(idea_text.strip())
     parts.append("")
