@@ -1,8 +1,3 @@
 .DS_Store
-.venv/*
-bundles/*
-runs/*
-src/mini_fars.egg-info
-src/minifars_exp
 tests/*
 __pycache__
