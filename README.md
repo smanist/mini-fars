@@ -70,3 +70,6 @@ You can provide additional read-only context files/directories in the idea file:
 - `mini-fars bundle` fails fast if a listed support path does not exist.
 - Listed support resources are treated as read-only during `mini-fars codex`,
   `mini-fars auto`, and `mini-fars run`.
+- For math formulation, Markdown and small LaTeX files are preferred; PDF files are not recommended.
+
+For a full format schema and copy/paste template, see `ideas/IDEA_SCHEMA.md`.
