@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-from minifars.auto import _validate_user_milestones
+from minifars.auto import (
+    _collect_progress_from_events,
+    _progress_line_from_event,
+    _validate_user_milestones,
+)
 from minifars.bundles import build_prompt
 from minifars.idea_milestones import extract_idea_milestones
 from minifars.runner import _build_run_env, _font_cache_ready
@@ -102,3 +107,41 @@ def test_font_cache_ready_detects_fontlist(tmp_path) -> None:
     assert _font_cache_ready(mpl) is False
     (mpl / "fontlist-v390.json").write_text("{}", encoding="utf-8")
     assert _font_cache_ready(mpl) is True
+
+
+def test_progress_line_from_event_formats_command_and_agent() -> None:
+    started = _progress_line_from_event(
+        {
+            "type": "item.started",
+            "item": {"id": "item_1", "type": "command_execution", "command": "echo hi"},
+        }
+    )
+    done = _progress_line_from_event(
+        {
+            "type": "item.completed",
+            "item": {"id": "item_1", "type": "command_execution", "command": "echo hi", "exit_code": 0},
+        }
+    )
+    agent = _progress_line_from_event(
+        {
+            "type": "item.completed",
+            "item": {"id": "item_2", "type": "agent_message", "text": "Status update"},
+        }
+    )
+    assert started == "cmd.start id=item_1 cmd=echo hi"
+    assert done == "cmd.done id=item_1 exit=0 cmd=echo hi"
+    assert agent == "agent.msg id=item_2 text=Status update"
+
+
+def test_collect_progress_from_events_reads_new_lines_only(tmp_path) -> None:
+    events = tmp_path / "events.jsonl"
+    head = {"type": "turn.started"}
+    tail = {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 2}}
+    with events.open("w", encoding="utf-8") as f:
+        f.write(json.dumps(head) + "\n")
+        offset = f.tell()
+        f.write("not-json\n")
+        f.write(json.dumps(tail) + "\n")
+
+    lines = _collect_progress_from_events(events, start_offset=offset)
+    assert lines == ["turn.completed input_tokens=1 output_tokens=2"]

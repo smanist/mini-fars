@@ -1,4 +1,5 @@
 from __future__ import annotations
+import datetime as dt
 import json
 import os
 import re
@@ -23,21 +24,126 @@ def _run_cmd(cmd: str, cwd: Path, timeout_sec: int) -> tuple[int, str]:
     out = p.stdout.decode("utf-8", errors="replace")
     return p.returncode, out
 
-def _run_codex_exec(prompt_text: str, repo_root: Path, events_jsonl: Path, progress_log: Path, full_auto: bool = True) -> None:
+def _append_progress_lines(progress_log: Path, lines: list[str]) -> None:
+    if not lines:
+        return
+    with progress_log.open("a", encoding="utf-8") as f:
+        for line in lines:
+            f.write(line.rstrip() + "\n")
+
+
+def _progress_line_from_event(event: dict[str, Any]) -> str | None:
+    etype = str(event.get("type", "")).strip()
+    if not etype:
+        return None
+
+    if etype == "thread.started":
+        tid = str(event.get("thread_id", "")).strip()
+        return f"thread.started thread_id={tid}" if tid else "thread.started"
+
+    if etype == "turn.started":
+        return "turn.started"
+
+    if etype == "turn.completed":
+        usage = event.get("usage", {})
+        if isinstance(usage, dict):
+            it = usage.get("input_tokens")
+            ot = usage.get("output_tokens")
+            if it is not None or ot is not None:
+                return f"turn.completed input_tokens={it} output_tokens={ot}"
+        return "turn.completed"
+
+    if etype in {"item.started", "item.completed"}:
+        item = event.get("item", {})
+        if not isinstance(item, dict):
+            return etype
+        item_id = str(item.get("id", "")).strip() or "?"
+        item_type = str(item.get("type", "")).strip() or "unknown"
+
+        if item_type == "command_execution":
+            cmd = " ".join(str(item.get("command", "")).split())
+            if etype == "item.started":
+                return f"cmd.start id={item_id} cmd={cmd}"
+            rc = item.get("exit_code")
+            return f"cmd.done id={item_id} exit={rc} cmd={cmd}"
+
+        if item_type == "agent_message" and etype == "item.completed":
+            text = " ".join(str(item.get("text", "")).split())
+            if len(text) > 220:
+                text = text[:217] + "..."
+            return f"agent.msg id={item_id} text={text}"
+
+        return f"{etype} item_type={item_type} id={item_id}"
+
+    return etype
+
+
+def _collect_progress_from_events(events_jsonl: Path, start_offset: int) -> list[str]:
+    if not events_jsonl.exists():
+        return []
+
+    with events_jsonl.open("rb") as f:
+        f.seek(start_offset)
+        raw = f.read().decode("utf-8", errors="replace")
+
+    out: list[str] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(event, dict):
+            continue
+        pline = _progress_line_from_event(event)
+        if pline:
+            out.append(pline)
+    return out
+
+
+def _run_codex_exec(
+    prompt_text: str,
+    repo_root: Path,
+    events_jsonl: Path,
+    progress_log: Path,
+    full_auto: bool = True,
+    label: str | None = None,
+) -> None:
     _require_codex_cli()
     cmd = ["codex", "exec"]
     if full_auto:
         cmd.append("--full-auto")
     cmd.append("--json")  # JSONL stream on stdout
 
-    with open(events_jsonl, "ab") as jout, open(progress_log, "ab") as jerr:
+    start_offset = events_jsonl.stat().st_size if events_jsonl.exists() else 0
+    started_at = dt.datetime.now().isoformat(timespec="seconds")
+    start_line = f"[{started_at}] codex.exec.start"
+    if label:
+        start_line += f" label={label}"
+    _append_progress_lines(progress_log, [start_line])
+
+    with open(events_jsonl, "ab") as jout:
         p = subprocess.run(
             cmd,
             input=prompt_text.encode("utf-8"),
             cwd=str(repo_root),
             stdout=jout,
-            stderr=jerr,
+            stderr=subprocess.PIPE,
         )
+    stderr_text = p.stderr.decode("utf-8", errors="replace") if p.stderr else ""
+    event_lines = _collect_progress_from_events(events_jsonl, start_offset=start_offset)
+    if event_lines:
+        _append_progress_lines(progress_log, event_lines)
+    if stderr_text.strip():
+        stderr_snippet = " ".join(stderr_text.split())
+        if len(stderr_snippet) > 300:
+            stderr_snippet = stderr_snippet[:297] + "..."
+        _append_progress_lines(progress_log, [f"codex.stderr {stderr_snippet}"])
+    ended_at = dt.datetime.now().isoformat(timespec="seconds")
+    _append_progress_lines(progress_log, [f"[{ended_at}] codex.exec.end rc={p.returncode}"])
+
     if p.returncode != 0:
         raise RuntimeError(f"codex exec failed (see {progress_log} and {events_jsonl})")
 
@@ -221,7 +327,14 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
     phase_a_prompt = _phase_a_prompt(base_prompt, bundle_dir)
 
     # Phase A: create/repair plan until it validates.
-    _run_codex_exec(phase_a_prompt, repo_root, events_jsonl, progress_log, full_auto=True)
+    _run_codex_exec(
+        phase_a_prompt,
+        repo_root,
+        events_jsonl,
+        progress_log,
+        full_auto=True,
+        label="phase_a_init",
+    )
 
     idea_milestones = _load_idea_milestones(bundle_dir, repo_root)
 
@@ -234,7 +347,14 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
                 phase_a_prompt,
                 f"plan.generated.yaml is missing at {plan_path}. Create it.",
             )
-            _run_codex_exec(prompt, repo_root, events_jsonl, progress_log, full_auto=True)
+            _run_codex_exec(
+                prompt,
+                repo_root,
+                events_jsonl,
+                progress_log,
+                full_auto=True,
+                label=f"phase_a_missing_plan_retry{attempt + 1}",
+            )
             continue
 
         plan = load_yaml(plan_path)
@@ -249,7 +369,14 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
                 + str(e)
                 + "\nFix ONLY milestone structure and verify commands.",
             )
-            _run_codex_exec(prompt, repo_root, events_jsonl, progress_log, full_auto=True)
+            _run_codex_exec(
+                prompt,
+                repo_root,
+                events_jsonl,
+                progress_log,
+                full_auto=True,
+                label=f"phase_a_validation_retry{attempt + 1}",
+            )
             continue
 
         raw = plan.get("milestones", None)
@@ -279,7 +406,14 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
         if not verify_cmds:
             continue
 
-        _run_codex_exec(ms_prompt, repo_root, events_jsonl, progress_log, full_auto=True)
+        _run_codex_exec(
+            ms_prompt,
+            repo_root,
+            events_jsonl,
+            progress_log,
+            full_auto=True,
+            label=f"milestone_{ms_id}_attempt0",
+        )
 
         for attempt in range(max_retries_per_milestone + 1):
             # verify
@@ -307,6 +441,13 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
                 feedback += "\n\nRetry hint:\n" + hint
 
             prompt = _append_feedback(ms_prompt, feedback)
-            _run_codex_exec(prompt, repo_root, events_jsonl, progress_log, full_auto=True)
+            _run_codex_exec(
+                prompt,
+                repo_root,
+                events_jsonl,
+                progress_log,
+                full_auto=True,
+                label=f"milestone_{ms_id}_retry{attempt + 1}",
+            )
 
     return run_dir
