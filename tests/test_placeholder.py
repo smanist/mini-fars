@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from minifars.auto import _validate_user_milestones
 from minifars.bundles import build_prompt
 from minifars.idea_milestones import extract_idea_milestones
+from minifars.runner import _build_run_env
 
 
 IDEA_WITH_MILESTONES = """# Title: Example
@@ -80,3 +83,14 @@ def test_validate_user_milestones_rejects_missing_u_ids() -> None:
         assert "Missing user-mapped milestone ids" in str(e)
         return
     raise AssertionError("Expected ValueError for missing U2 milestone")
+
+
+def test_build_run_env_sets_writable_cache_dirs(tmp_path) -> None:
+    env = _build_run_env(repo_root=tmp_path, env_map=None)
+    mpl = env.get("MPLCONFIGDIR")
+    xdg = env.get("XDG_CACHE_HOME")
+    assert mpl is not None
+    assert xdg is not None
+    assert Path(mpl).is_dir()
+    assert Path(xdg).is_dir()
+    assert Path(xdg, "fontconfig").is_dir()

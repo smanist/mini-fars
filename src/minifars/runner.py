@@ -2,9 +2,47 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 from .utils import load_yaml, now_id
+
+def _ensure_dir(path: Path, fallback: Path) -> Path:
+    """
+    Best-effort directory creation with fallback.
+    """
+    for candidate in (path, fallback):
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            return candidate
+        except Exception:
+            continue
+    return fallback
+
+
+def _build_run_env(repo_root: Path, env_map: dict | None) -> dict[str, str]:
+    env = {k: str(v) for k, v in os.environ.items()}
+    if isinstance(env_map, dict):
+        env.update({k: str(v) for k, v in env_map.items()})
+
+    cache_root = Path(tempfile.gettempdir()) / "mini-fars-cache"
+    cache_root = _ensure_dir(cache_root, repo_root / ".mini-fars-cache")
+
+    default_xdg = cache_root / "xdg-cache"
+    xdg = Path(env.get("XDG_CACHE_HOME", str(default_xdg)))
+    xdg = _ensure_dir(xdg, default_xdg)
+    env["XDG_CACHE_HOME"] = str(xdg)
+
+    # Fontconfig generally uses XDG_CACHE_HOME/fontconfig.
+    _ensure_dir(xdg / "fontconfig", default_xdg / "fontconfig")
+
+    default_mpl = cache_root / "matplotlib"
+    mpl = Path(env.get("MPLCONFIGDIR", str(default_mpl)))
+    mpl = _ensure_dir(mpl, default_mpl)
+    env["MPLCONFIGDIR"] = str(mpl)
+
+    return env
+
 
 def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
     plan_path = bundle_dir / "plan.generated.yaml"
@@ -24,10 +62,8 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
     cwd_path = repo_root if not workdir else (repo_root / workdir)
     cwd = str(cwd_path)
 
-    env = None
     env_map = run.get("env", None)
-    if isinstance(env_map, dict):
-        env = {**os.environ, **{k: str(v) for k, v in env_map.items()}}
+    env = _build_run_env(repo_root=repo_root, env_map=env_map if isinstance(env_map, dict) else None)
 
     timeout_sec = int(wall * 60 + 10)
 
@@ -43,6 +79,8 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
     print(f"walltime:  {wall} min  (timeout={timeout_sec}s)")
     print(f"expected:  exit_code={expected}")
     print(f"command:   {cmd}")
+    print(f"MPLCONFIGDIR:   {env.get('MPLCONFIGDIR')}")
+    print(f"XDG_CACHE_HOME: {env.get('XDG_CACHE_HOME')}")
     print(f"log:       {runner_log.resolve()}")
     print("=" * 80)
 
@@ -54,6 +92,8 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
         f.write(f"timeout_sec: {timeout_sec}\n")
         f.write(f"expected_exit_code: {expected}\n")
         f.write(f"command: {cmd}\n")
+        f.write(f"MPLCONFIGDIR: {env.get('MPLCONFIGDIR')}\n")
+        f.write(f"XDG_CACHE_HOME: {env.get('XDG_CACHE_HOME')}\n")
         f.write("=" * 80 + "\n\n")
         f.flush()
 
