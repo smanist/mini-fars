@@ -8,6 +8,7 @@ Operational note:
 - Support resource paths inside the idea file are resolved against the idea file directory.
 - Recommended environment model:
   - install `mini-fars` separately as a tool (for example via `pipx`)
+  - bootstrap target repos with `mini-fars init --repo <target_repo>`
   - keep one `.venv` per target repo
   - ask for `run.command` to use `./.venv/bin/python` explicitly
 

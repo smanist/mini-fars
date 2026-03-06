@@ -1,7 +1,9 @@
 from __future__ import annotations
 import argparse
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from .auto import auto_bundle
@@ -52,6 +54,118 @@ def _run_codex(prompt_path: Path, repo_root: Path, full_auto: bool = True) -> No
         )
 
 
+def _run_checked(cmd: list[str], cwd: Path) -> None:
+    p = subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if p.returncode == 0:
+        return
+    raise SystemExit(
+        "Command failed.\n"
+        + f"CMD: {' '.join(cmd)}\n\n"
+        + "STDOUT:\n"
+        + p.stdout.decode("utf-8", errors="replace")
+        + "\n\nSTDERR:\n"
+        + p.stderr.decode("utf-8", errors="replace")
+    )
+
+
+def _venv_python_path(repo_root: Path) -> Path:
+    if os.name == "nt":
+        return repo_root / ".venv" / "Scripts" / "python.exe"
+    return repo_root / ".venv" / "bin" / "python"
+
+
+def _activation_hint(repo_root: Path) -> str:
+    if os.name == "nt":
+        return f"{repo_root / '.venv' / 'Scripts' / 'activate'}"
+    return f"source {repo_root / '.venv' / 'bin' / 'activate'}"
+
+
+def _ensure_gitignore_entries(gitignore_path: Path, entries: list[str]) -> list[str]:
+    if gitignore_path.exists():
+        lines = gitignore_path.read_text(encoding="utf-8").splitlines()
+    else:
+        lines = []
+
+    existing = {line.strip() for line in lines if line.strip()}
+    added: list[str] = []
+    for entry in entries:
+        token = entry.strip()
+        if not token or token in existing:
+            continue
+        lines.append(token)
+        existing.add(token)
+        added.append(token)
+
+    if not gitignore_path.exists() or added:
+        text = "\n".join(lines).rstrip() + "\n"
+        gitignore_path.write_text(text, encoding="utf-8")
+    return added
+
+
+def init_target_repo(repo_root: Path) -> None:
+    actions: list[str] = []
+
+    git_dir = repo_root / ".git"
+    if git_dir.exists() and git_dir.is_dir():
+        actions.append("git: already initialized")
+    else:
+        _run_checked(["git", "init"], cwd=repo_root)
+        actions.append("git: initialized")
+
+    venv_dir = repo_root / ".venv"
+    if venv_dir.exists() and venv_dir.is_dir():
+        actions.append(".venv: already exists")
+    else:
+        _run_checked([sys.executable, "-m", "venv", str(venv_dir)], cwd=repo_root)
+        actions.append(".venv: created")
+
+    venv_python = _venv_python_path(repo_root)
+    if not venv_python.exists():
+        raise SystemExit(f"Virtual environment python not found: {venv_python}")
+
+    p = subprocess.run(
+        [str(venv_python), "-c", "import matplotlib; print(matplotlib.__version__)"],
+        cwd=str(repo_root),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if p.returncode == 0:
+        actions.append("matplotlib: already installed")
+    else:
+        _run_checked([str(venv_python), "-m", "pip", "install", "matplotlib"], cwd=repo_root)
+        actions.append("matplotlib: installed")
+
+    _run_checked(
+        [
+            str(venv_python),
+            "-c",
+            "import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt; plt.figure(); plt.close()",
+        ],
+        cwd=repo_root,
+    )
+    actions.append("matplotlib cache: warmed")
+
+    added = _ensure_gitignore_entries(
+        repo_root / ".gitignore",
+        [".venv/", "runs/", "bundles/"],
+    )
+    if added:
+        actions.append(".gitignore: added " + ", ".join(added))
+    else:
+        actions.append(".gitignore: already up to date")
+
+    print("mini-fars init complete")
+    for item in actions:
+        print(f"- {item}")
+    print("Activation hint:")
+    print(f"- {_activation_hint(repo_root)}")
+
+
 def _run_codex_guarded(
     prompt_path: Path,
     repo_root: Path,
@@ -75,6 +189,10 @@ def _run_codex_guarded(
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="mini-fars")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    ap_i = sub.add_parser("init", help="Initialize target repo for mini-fars (git, .venv, matplotlib, .gitignore).")
+    ap_i.add_argument("--repo", default=".", help="Target repository root (default: current directory).")
+    ap_i.set_defaults(cmd="init")
 
     ap_a = sub.add_parser("auto", help="Run Codex+verification milestones automatically (writes codex logs under runs/<idea>_auto_*/).")
     ap_a.add_argument("--repo", default=".", help="Target repository root (default: current directory).")
@@ -144,6 +262,10 @@ def main():
     repo_root = resolve_path_maybe_relative(Path(args.repo), repo_root=Path.cwd()).resolve()
     if not repo_root.is_dir():
         raise SystemExit(f"--repo is not a directory: {repo_root}")
+
+    if args.cmd == "init":
+        init_target_repo(repo_root=repo_root)
+        return
 
     if args.cmd == "bundle":
         idea_path, extend_from_bundle, extend_from_run, impl_root = resolve_bundle_request(args, repo_root=repo_root)

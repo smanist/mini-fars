@@ -20,7 +20,14 @@ pipx install --editable /path/to/mini-fars
 
 # In each target repo, use its own .venv for project dependencies.
 cd /path/to/target-repo
-python -m venv .venv
+mini-fars init --repo /path/to/target-repo
+# The command is idempotent and will:
+# - git init (if missing)
+# - create .venv (if missing)
+# - install matplotlib (if missing)
+# - warm matplotlib cache
+# - ensure .gitignore has .venv/, runs/, bundles/
+# It also prints an activation hint.
 source .venv/bin/activate
 
 # You can run mini-fars from anywhere by passing --repo.

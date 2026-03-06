@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
@@ -17,7 +18,14 @@ from minifars.auto import (
 )
 from minifars.bundles import build_prompt, make_bundle
 from minifars.checks import latest_run_dir
-from minifars.cli import _run_codex_guarded, build_parser, resolve_bundle_request
+from minifars.cli import (
+    _ensure_gitignore_entries,
+    _run_codex_guarded,
+    _venv_python_path,
+    build_parser,
+    init_target_repo,
+    resolve_bundle_request,
+)
 from minifars.idea_milestones import extract_idea_milestones, extract_support_resources
 from minifars.runner import _build_run_env, _font_cache_ready, run_bundle
 from minifars.utils import RUN_META_FILENAME, idea_slug_from_bundle
@@ -355,11 +363,55 @@ def test_bundle_parser_extend_and_idea_are_mutually_exclusive() -> None:
 
 def test_parser_accepts_repo_flag_for_all_subcommands() -> None:
     parser = build_parser()
+    parser.parse_args(["init", "--repo", "/tmp/r"])
     parser.parse_args(["bundle", "--repo", "/tmp/r", "--idea", "ideas/i.md"])
     parser.parse_args(["auto", "--repo", "/tmp/r", "--bundle", "bundles/B001"])
     parser.parse_args(["codex", "--repo", "/tmp/r", "--bundle", "bundles/B001"])
     parser.parse_args(["run", "--repo", "/tmp/r", "--bundle", "bundles/B001"])
     parser.parse_args(["check", "--repo", "/tmp/r", "--bundle", "bundles/B001"])
+
+
+def test_ensure_gitignore_entries_is_idempotent(tmp_path) -> None:
+    gitignore = tmp_path / ".gitignore"
+    gitignore.write_text(".venv/\n", encoding="utf-8")
+    added1 = _ensure_gitignore_entries(gitignore, [".venv/", "runs/", "bundles/"])
+    added2 = _ensure_gitignore_entries(gitignore, [".venv/", "runs/", "bundles/"])
+    content = gitignore.read_text(encoding="utf-8")
+    assert added1 == ["runs/", "bundles/"]
+    assert added2 == []
+    assert ".venv/" in content
+    assert "runs/" in content
+    assert "bundles/" in content
+
+
+def test_init_target_repo_performs_steps_when_missing(tmp_path) -> None:
+    repo_root = tmp_path / "target_repo"
+    repo_root.mkdir(parents=True, exist_ok=True)
+
+    calls: list[list[str]] = []
+
+    def _fake_run_checked(cmd: list[str], cwd: Path) -> None:
+        calls.append(cmd)
+        if len(cmd) >= 4 and cmd[1:3] == ["-m", "venv"]:
+            vpy = _venv_python_path(repo_root)
+            vpy.parent.mkdir(parents=True, exist_ok=True)
+            vpy.write_text("", encoding="utf-8")
+        if cmd[:2] == ["git", "init"]:
+            (repo_root / ".git").mkdir(parents=True, exist_ok=True)
+
+    with mock.patch("minifars.cli._run_checked", side_effect=_fake_run_checked):
+        with mock.patch("minifars.cli.subprocess.run", return_value=subprocess.CompletedProcess(args=[], returncode=1)):
+            init_target_repo(repo_root)
+
+    rendered = [" ".join(c) for c in calls]
+    assert any(c[:2] == ["git", "init"] for c in calls)
+    assert any("-m venv" in line for line in rendered)
+    assert any("-m pip install matplotlib" in line for line in rendered)
+    assert any("matplotlib.use('Agg')" in line for line in rendered)
+    gitignore = (repo_root / ".gitignore").read_text(encoding="utf-8")
+    assert ".venv/" in gitignore
+    assert "runs/" in gitignore
+    assert "bundles/" in gitignore
 
 
 def test_resolve_bundle_request_requires_from_bundle_with_extend() -> None:
