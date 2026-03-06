@@ -5,14 +5,17 @@ import os
 from pathlib import Path
 
 from minifars.auto import (
+    _coerce_verify_cmd,
     _collect_progress_from_events,
+    _extract_verify_cmds,
     _progress_line_from_event,
+    _reload_milestone,
     _validate_user_milestones,
 )
 from minifars.bundles import build_prompt
 from minifars.checks import latest_run_dir
 from minifars.idea_milestones import extract_idea_milestones
-from minifars.runner import _build_run_env, _font_cache_ready, _maybe_prefix_new_run_dir
+from minifars.runner import _build_run_env, _font_cache_ready
 from minifars.utils import idea_slug_from_bundle
 
 
@@ -185,15 +188,49 @@ def test_latest_run_dir_prefers_newest_mtime_over_name(tmp_path) -> None:
     assert latest_run_dir(runs) == newer
 
 
-def test_maybe_prefix_new_run_dir_renames_single_new_run_dir(tmp_path) -> None:
-    runs = tmp_path / "runs"
-    runs.mkdir(parents=True, exist_ok=True)
-    before = {"existing"}
-    (runs / "existing").mkdir()
-    created = runs / "run_2026-03-06_101500"
-    created.mkdir()
+def test_coerce_verify_cmd_recovers_single_key_dict_item() -> None:
+    raw = {
+        "python -c 'x=max(c, key=lambda p": "p.stat().st_mtime); print(x)'",
+    }
+    out = _coerce_verify_cmd(raw)
+    assert out == "python -c 'x=max(c, key=lambda p: p.stat().st_mtime); print(x)'"
 
-    out = _maybe_prefix_new_run_dir(runs, before_names=before, idea_slug="poisson")
-    assert out == runs / "poisson_run_2026-03-06_101500"
-    assert out is not None and out.exists()
-    assert not created.exists()
+
+def test_extract_verify_cmds_handles_malformed_yaml_verify_item() -> None:
+    ms = {
+        "verify": [
+            "mini-fars run --bundle bundles/123",
+            {
+                "python -c 'import pathlib; r=max(c, key=lambda p": "p.stat().st_mtime); print(r)'",
+            },
+        ]
+    }
+    cmds = _extract_verify_cmds(ms)
+    assert cmds[0] == "mini-fars run --bundle bundles/123"
+    assert "key=lambda p: p.stat().st_mtime" in cmds[1]
+
+
+def test_reload_milestone_reads_latest_plan_version(tmp_path) -> None:
+    plan_path = tmp_path / "plan.generated.yaml"
+    plan_path.write_text(
+        "milestones:\n"
+        "  - id: U1\n"
+        "    goal: first\n"
+        "    verify:\n"
+        "      - echo one\n",
+        encoding="utf-8",
+    )
+    fallback = {"id": "U1", "goal": "fallback", "verify": ["echo fallback"]}
+    ms1 = _reload_milestone(plan_path, ms_id="U1", fallback=fallback)
+    assert ms1.get("goal") == "first"
+
+    plan_path.write_text(
+        "milestones:\n"
+        "  - id: U1\n"
+        "    goal: second\n"
+        "    verify:\n"
+        "      - echo two\n",
+        encoding="utf-8",
+    )
+    ms2 = _reload_milestone(plan_path, ms_id="U1", fallback=fallback)
+    assert ms2.get("goal") == "second"

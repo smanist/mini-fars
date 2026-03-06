@@ -306,6 +306,51 @@ def _safe_ms_id(ms_id: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", ms_id.strip())
     return safe or "M"
 
+
+def _coerce_verify_cmd(raw: Any) -> str:
+    if isinstance(raw, str):
+        return raw.strip()
+    if isinstance(raw, dict):
+        if len(raw) == 1:
+            k, v = next(iter(raw.items()))
+            lhs = str(k).strip()
+            rhs = str(v).strip()
+            if lhs and rhs:
+                return f"{lhs}: {rhs}"
+            return lhs or rhs
+        return " ".join(f"{k}: {v}" for k, v in raw.items()).strip()
+    return str(raw).strip()
+
+
+def _extract_verify_cmds(ms: dict[str, Any]) -> list[str]:
+    raw_verify = ms.get("verify", [])
+    items = raw_verify if isinstance(raw_verify, list) else [raw_verify]
+    out: list[str] = []
+    for item in items:
+        cmd = _coerce_verify_cmd(item)
+        if cmd:
+            out.append(cmd)
+    return out
+
+
+def _reload_milestone(plan_path: Path, ms_id: str, fallback: dict[str, Any]) -> dict[str, Any]:
+    if not plan_path.exists():
+        return fallback
+    try:
+        plan = load_yaml(plan_path)
+    except Exception:
+        return fallback
+    raw = plan.get("milestones", [])
+    if not isinstance(raw, list):
+        return fallback
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("id", "")).strip() == ms_id:
+            return item
+    return fallback
+
+
 def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: int = 2) -> Path:
     """
     Returns run_dir where logs are written.
@@ -398,8 +443,9 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
     # Execute milestone loop
     for idx, ms in enumerate(milestones, start=1):
         ms_id = str(ms.get("id", "M"))
-        ms_prompt = _milestone_prompt(base_prompt, ms, idx=idx, total=len(milestones))
-        verify_cmds = list(ms.get("verify", []))
+        ms_current = _reload_milestone(plan_path, ms_id=ms_id, fallback=ms)
+        ms_prompt = _milestone_prompt(base_prompt, ms_current, idx=idx, total=len(milestones))
+        verify_cmds = _extract_verify_cmds(ms_current)
         if not verify_cmds:
             continue
 
@@ -413,6 +459,30 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
         )
 
         for attempt in range(max_retries_per_milestone + 1):
+            ms_current = _reload_milestone(plan_path, ms_id=ms_id, fallback=ms_current)
+            verify_cmds = _extract_verify_cmds(ms_current)
+            if not verify_cmds:
+                failures = [f"Milestone {ms_id} has no runnable verify commands."]
+                (run_dir / f"verify_{_safe_ms_id(ms_id)}_{attempt}.log").write_text(
+                    "\n".join(failures) + "\n",
+                    encoding="utf-8",
+                )
+                if attempt >= max_retries_per_milestone:
+                    raise RuntimeError(f"Milestone {ms_id} failed after retries. See {run_dir}.")
+                prompt = _append_feedback(
+                    _milestone_prompt(base_prompt, ms_current, idx=idx, total=len(milestones)),
+                    failures[0],
+                )
+                _run_codex_exec(
+                    prompt,
+                    repo_root,
+                    events_jsonl,
+                    progress_log,
+                    full_auto=True,
+                    label=f"milestone_{ms_id}_retry{attempt + 1}",
+                )
+                continue
+
             # verify
             failures: list[str] = []
             verify_chunks: list[str] = []
@@ -432,12 +502,15 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
             if attempt >= max_retries_per_milestone:
                 raise RuntimeError(f"Milestone {ms_id} failed after retries. See {run_dir}.")
 
-            hint = ms.get("retry_hint", "")
+            hint = str(ms_current.get("retry_hint", "")).strip()
             feedback = f"Milestone {ms_id} failed.\n" + ("\n\n".join(failures))
             if hint:
                 feedback += "\n\nRetry hint:\n" + hint
 
-            prompt = _append_feedback(ms_prompt, feedback)
+            prompt = _append_feedback(
+                _milestone_prompt(base_prompt, ms_current, idx=idx, total=len(milestones)),
+                feedback,
+            )
             _run_codex_exec(
                 prompt,
                 repo_root,

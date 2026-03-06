@@ -81,35 +81,6 @@ def _prewarm_matplotlib_cache(env: dict[str, str], cwd_path: Path) -> bool:
     return p.returncode == 0
 
 
-def _snapshot_run_dirs(runs_dir: Path) -> set[str]:
-    try:
-        return {p.name for p in runs_dir.iterdir() if p.is_dir()}
-    except Exception:
-        return set()
-
-
-def _maybe_prefix_new_run_dir(runs_dir: Path, before_names: set[str], idea_slug: str) -> Path | None:
-    new_dirs = [p for p in runs_dir.iterdir() if p.is_dir() and p.name not in before_names]
-    if len(new_dirs) != 1:
-        return None
-
-    run_dir = new_dirs[0]
-    if run_dir.name.startswith(f"{idea_slug}_"):
-        return run_dir
-    if not run_dir.name.startswith("run_"):
-        return None
-
-    target = runs_dir / f"{idea_slug}_{run_dir.name}"
-    if target.exists():
-        return run_dir
-
-    try:
-        run_dir.rename(target)
-    except Exception:
-        return run_dir
-    return target
-
-
 def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
     plan_path = bundle_dir / "plan.generated.yaml"
     if not plan_path.exists():
@@ -138,7 +109,6 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
     runs_dir = repo_root / plan.get("artifacts", {}).get("runs_dir", "runs")
     runs_dir.mkdir(parents=True, exist_ok=True)
     idea_slug = idea_slug_from_bundle(bundle_dir=bundle_dir, repo_root=repo_root, default="idea")
-    run_dirs_before = _snapshot_run_dirs(runs_dir)
     runner_log = runs_dir / f"{idea_slug}_runner_{now_id()}.log"
 
     print("=" * 80)
@@ -191,10 +161,6 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
             raise RuntimeError(f"Command timed out after {timeout_sec}s (see {runner_log})")
         finally:
             f.flush()
-
-    normalized_run_dir = _maybe_prefix_new_run_dir(runs_dir, before_names=run_dirs_before, idea_slug=idea_slug)
-    if normalized_run_dir is not None:
-        print(f"artifacts: {normalized_run_dir.resolve()}")
 
     if rc != expected:
         raise RuntimeError(
