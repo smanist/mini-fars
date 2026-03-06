@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -44,6 +45,42 @@ def _build_run_env(repo_root: Path, env_map: dict | None) -> dict[str, str]:
     return env
 
 
+def _font_cache_ready(mplconfigdir: Path) -> bool:
+    return any(mplconfigdir.glob("fontlist-*.json"))
+
+
+def _prewarm_matplotlib_cache(env: dict[str, str], cwd_path: Path) -> bool:
+    """
+    Build matplotlib/font cache once so experiment logs stay clean.
+    Returns True when warmup succeeded (or cache already existed), False otherwise.
+    """
+    mpl_raw = env.get("MPLCONFIGDIR")
+    if not mpl_raw:
+        return False
+
+    mpl_dir = Path(mpl_raw)
+    if _font_cache_ready(mpl_dir):
+        return True
+
+    warmup_cmd = [
+        sys.executable,
+        "-c",
+        "import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt; plt.figure(); plt.close()",
+    ]
+    try:
+        p = subprocess.run(
+            warmup_cmd,
+            cwd=str(cwd_path),
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+        )
+    except Exception:
+        return False
+    return p.returncode == 0
+
+
 def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
     plan_path = bundle_dir / "plan.generated.yaml"
     if not plan_path.exists():
@@ -64,6 +101,7 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
 
     env_map = run.get("env", None)
     env = _build_run_env(repo_root=repo_root, env_map=env_map if isinstance(env_map, dict) else None)
+    warmed = _prewarm_matplotlib_cache(env=env, cwd_path=cwd_path)
 
     timeout_sec = int(wall * 60 + 10)
 
@@ -81,6 +119,7 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
     print(f"command:   {cmd}")
     print(f"MPLCONFIGDIR:   {env.get('MPLCONFIGDIR')}")
     print(f"XDG_CACHE_HOME: {env.get('XDG_CACHE_HOME')}")
+    print(f"matplotlib cache warm: {warmed}")
     print(f"log:       {runner_log.resolve()}")
     print("=" * 80)
 
@@ -94,6 +133,7 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
         f.write(f"command: {cmd}\n")
         f.write(f"MPLCONFIGDIR: {env.get('MPLCONFIGDIR')}\n")
         f.write(f"XDG_CACHE_HOME: {env.get('XDG_CACHE_HOME')}\n")
+        f.write(f"matplotlib_cache_warm: {warmed}\n")
         f.write("=" * 80 + "\n\n")
         f.flush()
 

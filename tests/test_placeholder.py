@@ -5,7 +5,7 @@ from pathlib import Path
 from minifars.auto import _validate_user_milestones
 from minifars.bundles import build_prompt
 from minifars.idea_milestones import extract_idea_milestones
-from minifars.runner import _build_run_env
+from minifars.runner import _build_run_env, _font_cache_ready
 
 
 IDEA_WITH_MILESTONES = """# Title: Example
@@ -94,3 +94,11 @@ def test_build_run_env_sets_writable_cache_dirs(tmp_path) -> None:
     assert Path(mpl).is_dir()
     assert Path(xdg).is_dir()
     assert Path(xdg, "fontconfig").is_dir()
+
+
+def test_font_cache_ready_detects_fontlist(tmp_path) -> None:
+    mpl = tmp_path / "mpl"
+    mpl.mkdir(parents=True, exist_ok=True)
+    assert _font_cache_ready(mpl) is False
+    (mpl / "fontlist-v390.json").write_text("{}", encoding="utf-8")
+    assert _font_cache_ready(mpl) is True
