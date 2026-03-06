@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from minifars.auto import (
@@ -9,8 +10,10 @@ from minifars.auto import (
     _validate_user_milestones,
 )
 from minifars.bundles import build_prompt
+from minifars.checks import latest_run_dir
 from minifars.idea_milestones import extract_idea_milestones
-from minifars.runner import _build_run_env, _font_cache_ready
+from minifars.runner import _build_run_env, _font_cache_ready, _maybe_prefix_new_run_dir
+from minifars.utils import idea_slug_from_bundle
 
 
 IDEA_WITH_MILESTONES = """# Title: Example
@@ -50,6 +53,17 @@ def test_build_prompt_requires_u_milestones(tmp_path) -> None:
     assert "Then add exactly one milestone per user milestone using IDs `U1`, `U2`, ... in user order." in prompt
     assert "U1  (maps to user milestone: M1: Solver correctness)" in prompt
     assert "U2  (maps to user milestone: M2: Convergence)" in prompt
+
+
+def test_build_prompt_includes_idea_prefixed_run_output_paths(tmp_path) -> None:
+    prompt = build_prompt(
+        repo_root=tmp_path,
+        idea_text=IDEA_WITH_MILESTONES,
+        bundle_rel="bundles/2026-03-05_104148",
+        idea_slug="heat_equation",
+    )
+    assert "heat_equation_run_" in prompt
+    assert "runs/heat_equation_run_<timestamp>/metrics.json" in prompt
 
 
 def test_validate_user_milestones_accepts_valid_mapping() -> None:
@@ -145,3 +159,41 @@ def test_collect_progress_from_events_reads_new_lines_only(tmp_path) -> None:
 
     lines = _collect_progress_from_events(events, start_offset=offset)
     assert lines == ["turn.completed input_tokens=1 output_tokens=2"]
+
+
+def test_idea_slug_from_bundle_uses_meta_slug(tmp_path) -> None:
+    bundle = tmp_path / "bundles" / "2026-03-06_100000"
+    bundle.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "idea_path": "ideas/some_idea.md",
+        "idea_slug": "Poisson 2D",
+    }
+    (bundle / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert idea_slug_from_bundle(bundle, repo_root=tmp_path) == "poisson_2d"
+
+
+def test_latest_run_dir_prefers_newest_mtime_over_name(tmp_path) -> None:
+    runs = tmp_path / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    older = runs / "zz_old_name"
+    newer = runs / "aa_new_name"
+    older.mkdir()
+    newer.mkdir()
+    os.utime(older, (1000, 1000))
+    os.utime(newer, (2000, 2000))
+
+    assert latest_run_dir(runs) == newer
+
+
+def test_maybe_prefix_new_run_dir_renames_single_new_run_dir(tmp_path) -> None:
+    runs = tmp_path / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    before = {"existing"}
+    (runs / "existing").mkdir()
+    created = runs / "run_2026-03-06_101500"
+    created.mkdir()
+
+    out = _maybe_prefix_new_run_dir(runs, before_names=before, idea_slug="poisson")
+    assert out == runs / "poisson_run_2026-03-06_101500"
+    assert out is not None and out.exists()
+    assert not created.exists()

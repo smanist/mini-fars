@@ -32,9 +32,12 @@ mini-fars auto --bundle bundles/<id>
 ```
 
 Outputs should be written by your experiment code under:
-- runs/<run_id>/metrics.json
-- runs/<run_id>/report.md
-- runs/<run_id>/figures/*.png (optional but recommended)
+- runs/<idea>_run_<timestamp>/metrics.json
+- runs/<idea>_run_<timestamp>/report.md
+- runs/<idea>_run_<timestamp>/figures/*.png (optional but recommended)
+
+`mini-fars auto` logs are written under `runs/<idea>_auto_<timestamp>/`.
+`mini-fars run` execution logs are written as `runs/<idea>_runner_<timestamp>.log`.
 
 ## How `mini-fars run` works
 

@@ -13,7 +13,7 @@
 - l2_error <= 1e-8
 - monotone_x == true
 
-### M2: Convergence + ω study
+### M2: Convergence study
 **Depends on:** M1
 **Goal:** Verify 2nd-order convergence over a range of initial guesses on [0,1], with a reference line for 2nd-order convergence.
 **Deliverables:** [metrics_m2.json, report_m2.md, figures/m2_convergence.png]

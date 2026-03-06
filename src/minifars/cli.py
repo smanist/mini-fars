@@ -48,7 +48,7 @@ def main():
     ap = argparse.ArgumentParser(prog="mini-fars")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    ap_a = sub.add_parser("auto", help="Run Codex+verification milestones automatically (writes codex logs under runs/auto_*/).")
+    ap_a = sub.add_parser("auto", help="Run Codex+verification milestones automatically (writes codex logs under runs/<idea>_auto_*/).")
     ap_a.add_argument("--bundle", required=True)
     ap_a.add_argument("--retries", type=int, default=2)
     ap_a.set_defaults(cmd="auto")
@@ -100,7 +100,7 @@ def main():
 
     if args.cmd == "run":
         run_bundle(repo_root, bdir)
-        print("Run complete. See runs/<run_id>/")
+        print("Run complete. See runs/ for grouped run outputs and logs.")
         return
 
     if args.cmd == "check":

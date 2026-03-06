@@ -5,7 +5,7 @@ import hashlib
 import subprocess
 
 from .idea_milestones import extract_idea_milestones
-from .utils import now_id, save_text
+from .utils import now_id, save_text, slug_component
 
 EXCLUDE_DIRS = {".venv", "__pycache__", "runs", "bundles", ".git"}
 
@@ -61,9 +61,10 @@ plots: {...}                       # what plots to generate
 notes: <string>                    # optional
 """
 
-def build_prompt(repo_root: Path, idea_text: str, bundle_rel: str) -> str:
+def build_prompt(repo_root: Path, idea_text: str, bundle_rel: str, idea_slug: str = "idea") -> str:
     tree = repo_tree(repo_root)
     user_milestones = extract_idea_milestones(idea_text)
+    idea_slug = slug_component(idea_slug, default="idea")
 
     # Strongly pin locations so Codex doesn't restructure the repo.
     allowed_create = [
@@ -114,12 +115,14 @@ def build_prompt(repo_root: Path, idea_text: str, bundle_rel: str) -> str:
     parts.append(f"- run.command: `python -m minifars_exp.run_experiment --config {bundle_rel}/plan.generated.yaml`")
     parts.append("")
     parts.append("## Required outputs")
+    parts.append("Use this run-id prefix for grouping:")
+    parts.append(f"- `{idea_slug}_run_`")
     parts.append("Your experiment MUST create a new run directory:")
-    parts.append("- runs/<run_id>/")
+    parts.append(f"- runs/{idea_slug}_run_<timestamp>/")
     parts.append("And write at least:")
-    parts.append("- runs/<run_id>/metrics.json   (JSON dict with numeric scalars)")
-    parts.append("- runs/<run_id>/report.md      (summary: plan + command + key results)")
-    parts.append("- runs/<run_id>/figures/*.png  (optional but recommended)")
+    parts.append(f"- runs/{idea_slug}_run_<timestamp>/metrics.json   (JSON dict with numeric scalars)")
+    parts.append(f"- runs/{idea_slug}_run_<timestamp>/report.md      (summary: plan + command + key results)")
+    parts.append(f"- runs/{idea_slug}_run_<timestamp>/figures/*.png  (optional but recommended)")
     parts.append("")
     parts.append("## Plan schema (PHASE A)")
     parts.append("```yaml")
@@ -209,13 +212,20 @@ def make_bundle(repo_root: Path, idea_path: Path, bundles_root: Path) -> Path:
     bdir.mkdir(parents=True, exist_ok=False)
 
     idea_text = idea_path.read_text(encoding="utf-8")
-    prompt = build_prompt(repo_root, idea_text=idea_text, bundle_rel=str((Path("bundles")/bid).as_posix()))
+    idea_slug = slug_component(idea_path.stem, default="idea")
+    prompt = build_prompt(
+        repo_root,
+        idea_text=idea_text,
+        bundle_rel=str((Path("bundles") / bid).as_posix()),
+        idea_slug=idea_slug,
+    )
 
     save_text(prompt + "\n", bdir / "prompt.md")
 
     meta = {
         "bundle_id": bid,
         "idea_path": str(idea_path),
+        "idea_slug": idea_slug,
         "bundle_dir": str((Path("bundles")/bid).as_posix()),
         "repo_head": git_head(repo_root),
         "idea_sha256": sha256_text(idea_text),

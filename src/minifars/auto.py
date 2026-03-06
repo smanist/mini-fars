@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .idea_milestones import IdeaMilestone, extract_idea_milestones
-from .utils import load_yaml, now_id
+from .utils import idea_slug_from_bundle, load_bundle_meta, load_yaml, now_id
 
 def _require_codex_cli() -> None:
     from shutil import which
@@ -198,12 +198,8 @@ def _milestone_prompt(base_prompt: str, ms: dict[str, Any], idx: int, total: int
 
 
 def _load_idea_milestones(bundle_dir: Path, repo_root: Path) -> list[IdeaMilestone]:
-    meta_path = bundle_dir / "meta.json"
-    if not meta_path.exists():
-        return []
-    try:
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    except Exception:
+    meta = load_bundle_meta(bundle_dir)
+    if not meta:
         return []
 
     idea_path_raw = str(meta.get("idea_path", "")).strip()
@@ -317,7 +313,8 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
     plan_path = bundle_dir / "plan.generated.yaml"
     # run_id for logs
     run_id = now_id()
-    run_dir = (repo_root / "runs" / f"auto_{run_id}")
+    idea_slug = idea_slug_from_bundle(bundle_dir=bundle_dir, repo_root=repo_root, default="idea")
+    run_dir = (repo_root / "runs" / f"{idea_slug}_auto_{run_id}")
     run_dir.mkdir(parents=True, exist_ok=True)
 
     events_jsonl = run_dir / "codex.events.jsonl"
