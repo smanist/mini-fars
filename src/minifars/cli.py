@@ -12,6 +12,7 @@ from .utils import (
     diff_file_snapshots,
     load_yaml,
     readonly_targets_from_bundle_meta,
+    resolve_path_maybe_relative,
     snapshot_readonly_targets,
     validate_readonly_targets,
 )
@@ -76,6 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     ap_a = sub.add_parser("auto", help="Run Codex+verification milestones automatically (writes codex logs under runs/<idea>_auto_*/).")
+    ap_a.add_argument("--repo", default=".", help="Target repository root (default: current directory).")
     ap_a.add_argument("--bundle", required=True)
     ap_a.add_argument("--retries", type=int, default=2)
     ap_a.set_defaults(cmd="auto")
@@ -87,26 +89,35 @@ def build_parser() -> argparse.ArgumentParser:
     group = ap_b.add_mutually_exclusive_group(required=True)
     group.add_argument("--idea", help="Create a root bundle from an idea file.")
     group.add_argument("--extend", help="Create an extension bundle from a new idea file.")
+    ap_b.add_argument("--repo", default=".", help="Target repository root (default: current directory).")
     ap_b.add_argument("--from-bundle", help="Parent bundle path (required with --extend).")
     ap_b.add_argument("--from-run", help="Optional parent run path override (used with --extend).")
+    ap_b.add_argument(
+        "--impl-root",
+        default=".",
+        help="Implementation root relative to target repo (default: repo root).",
+    )
     ap_b.set_defaults(cmd="bundle")
 
     ap_x = sub.add_parser("codex", help="Run Codex CLI non-interactively on bundles/<id>/prompt.md")
+    ap_x.add_argument("--repo", default=".", help="Target repository root (default: current directory).")
     ap_x.add_argument("--bundle", required=True)
     ap_x.add_argument("--no-full-auto", action="store_true", help="Disable --full-auto")
     ap_x.set_defaults(cmd="codex")
 
     ap_r = sub.add_parser("run", help="Run the experiment for a given bundle (executes plan.run.command).")
+    ap_r.add_argument("--repo", default=".", help="Target repository root (default: current directory).")
     ap_r.add_argument("--bundle", required=True)
     ap_r.set_defaults(cmd="run")
 
     ap_c = sub.add_parser("check", help="Check latest run outputs for completeness using plan.artifacts.")
+    ap_c.add_argument("--repo", default=".", help="Target repository root (default: current directory).")
     ap_c.add_argument("--bundle", required=True)
     ap_c.set_defaults(cmd="check")
     return ap
 
 
-def resolve_bundle_request(args: argparse.Namespace) -> tuple[Path, Path | None, Path | None]:
+def resolve_bundle_request(args: argparse.Namespace, repo_root: Path) -> tuple[Path, Path | None, Path | None, Path]:
     if args.extend and not args.from_bundle:
         raise SystemExit("--from-bundle is required with --extend.")
     if args.from_bundle and not args.extend:
@@ -119,9 +130,10 @@ def resolve_bundle_request(args: argparse.Namespace) -> tuple[Path, Path | None,
         raise SystemExit("Either --idea or --extend is required.")
 
     return (
-        Path(idea_arg),
-        Path(args.from_bundle) if args.from_bundle else None,
-        Path(args.from_run) if args.from_run else None,
+        resolve_path_maybe_relative(Path(idea_arg), repo_root=repo_root),
+        resolve_path_maybe_relative(Path(args.from_bundle), repo_root=repo_root) if args.from_bundle else None,
+        resolve_path_maybe_relative(Path(args.from_run), repo_root=repo_root) if args.from_run else None,
+        resolve_path_maybe_relative(Path(args.impl_root), repo_root=repo_root),
     )
 
 
@@ -129,25 +141,26 @@ def main():
     ap = build_parser()
 
     args = ap.parse_args()
-    repo_root = Path.cwd()
+    repo_root = resolve_path_maybe_relative(Path(args.repo), repo_root=Path.cwd()).resolve()
+    if not repo_root.is_dir():
+        raise SystemExit(f"--repo is not a directory: {repo_root}")
 
     if args.cmd == "bundle":
-        idea_path, extend_from_bundle, extend_from_run = resolve_bundle_request(args)
+        idea_path, extend_from_bundle, extend_from_run, impl_root = resolve_bundle_request(args, repo_root=repo_root)
         bdir = make_bundle(
             repo_root,
             idea_path=idea_path,
             bundles_root=repo_root / "bundles",
             extend_from_bundle=extend_from_bundle,
             extend_from_run=extend_from_run,
+            impl_root=impl_root,
         )
         print(f"Bundle created: {bdir}")
-        print(f"Run Auto (recommended): mini-fars auto --bundle {bdir}")
-        print(f"Manual fallback: mini-fars codex --bundle {bdir}")
+        print(f"Run Auto (recommended): mini-fars auto --repo {repo_root} --bundle {bdir}")
+        print(f"Manual fallback: mini-fars codex --repo {repo_root} --bundle {bdir}")
         return
 
-    bdir = Path(args.bundle)
-    if not bdir.is_absolute():
-        bdir = repo_root / bdir
+    bdir = resolve_path_maybe_relative(Path(args.bundle), repo_root=repo_root)
 
     if args.cmd == "auto":
         run_dir = auto_bundle(repo_root, bdir, max_retries_per_milestone=args.retries)

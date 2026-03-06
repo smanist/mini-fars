@@ -83,6 +83,20 @@ def _resolve_support_paths(
     return out
 
 
+def _resolve_impl_root_inside_repo(repo_root: Path, impl_root: Path) -> tuple[Path, str]:
+    resolved = resolve_path_maybe_relative(impl_root, repo_root=repo_root).resolve()
+    repo_resolved = repo_root.resolve()
+    try:
+        rel = resolved.relative_to(repo_resolved)
+    except ValueError as e:
+        raise ValueError(
+            f"--impl-root must resolve inside target repo {repo_resolved}: {resolved}"
+        ) from e
+
+    rel_posix = rel.as_posix() if rel.as_posix() else "."
+    return resolved, rel_posix
+
+
 def _resolve_parent_run_dir(
     repo_root: Path,
     parent_bundle_dir: Path,
@@ -183,43 +197,32 @@ def build_prompt(
     idea_text: str,
     bundle_rel: str,
     idea_slug: str = "idea",
+    impl_root_rel: str = ".",
     extension_context: dict[str, str] | None = None,
     support_paths: list[str] | None = None,
 ) -> str:
     tree = repo_tree(repo_root)
     user_milestones = extract_idea_milestones(idea_text)
     idea_slug = slug_component(idea_slug, default="idea")
-    idea_src_dir = f"src/minifars_exp/{idea_slug}"
-    idea_module = f"minifars_exp.{idea_slug}"
+    impl_root_rel = (impl_root_rel or ".").strip() or "."
+    impl_glob = "**" if impl_root_rel == "." else f"{impl_root_rel}/**"
+    impl_root_display = "." if impl_root_rel == "." else impl_root_rel
 
     # Strongly pin locations so Codex doesn't restructure the repo.
     allowed_create = [
-        f"{idea_src_dir}/**",
+        impl_glob,
         f"{bundle_rel}/plan.generated.yaml",
     ]
     allowed_edit = [
-        f"{idea_src_dir}/**",
-        "src/minifars/**",  # only if necessary for integration
+        impl_glob,
         f"{bundle_rel}/plan.generated.yaml",
     ]
-    forbidden_edit = [
-        "pyproject.toml",
-        "src/minifars/bundles.py",
-        "src/minifars/runner.py",
-        "src/minifars/cli.py",
-    ]
+    forbidden_edit: list[str] = []
     parent_bundle = ""
     parent_run_dir = ""
-    parent_idea_slug = ""
-    parent_src_dir = ""
-    parent_module = ""
     if extension_context:
         parent_bundle = extension_context.get("parent_bundle", "")
         parent_run_dir = extension_context.get("parent_run_dir", "")
-        parent_idea_slug = slug_component(extension_context.get("parent_idea_slug", ""), default="idea")
-        parent_src_dir = f"src/minifars_exp/{parent_idea_slug}"
-        parent_module = f"minifars_exp.{parent_idea_slug}"
-        forbidden_edit.append(f"{parent_src_dir}/**")
 
     parts = []
     parts.append("You are Codex running locally and you CAN edit the repository files directly.")
@@ -244,15 +247,18 @@ def build_prompt(
     parts.append("You MAY EDIT ONLY these paths (and only if necessary):")
     for p in allowed_edit:
         parts.append(f"- {p}")
-    parts.append("You MUST NOT edit these files:")
-    for p in forbidden_edit:
-        parts.append(f"- {p}")
+    if forbidden_edit:
+        parts.append("You MUST NOT edit these files:")
+        for p in forbidden_edit:
+            parts.append(f"- {p}")
     parts.append("")
     parts.append("## Required integration contract")
     parts.append("Your implementation MUST provide a runnable entrypoint referenced by plan.run.command.")
-    parts.append(f"Create this idea's code under: `{idea_src_dir}/`")
-    parts.append("Recommendation: create `run_experiment.py` there and set:")
-    parts.append(f"- run.command: `python -m {idea_module}.run_experiment --config {bundle_rel}/plan.generated.yaml`")
+    parts.append(f"Put all new/changed implementation files under: `{impl_root_display}`")
+    parts.append("Use repository-native entrypoints/build tools; choose run.command accordingly.")
+    parts.append(
+        f"run.command MUST consume the generated plan file at `{bundle_rel}/plan.generated.yaml` (directly or indirectly)."
+    )
     parts.append("")
     parts.append("## Required outputs")
     parts.append("Use this run-id prefix for grouping:")
@@ -285,13 +291,9 @@ def build_prompt(
             parts.append(f"- Parent bundle: `{parent_bundle}`")
         if parent_run_dir:
             parts.append(f"- Parent run (default reference): `{parent_run_dir}`")
-        parts.append(f"- Parent idea code path: `{parent_src_dir}/`")
-        parts.append(f"- Parent idea module: `{parent_module}`")
         parts.append("- You MAY read files from the parent run outputs.")
         parts.append("- You MUST NOT modify, delete, or rename anything under the parent run directory.")
-        parts.append(f"- You MAY import/call parent idea code via `{parent_module}`.")
-        parts.append(f"- You MUST put new/changed idea-B experiment code under `{idea_src_dir}/`.")
-        parts.append(f"- You MUST NOT edit parent idea code under `{parent_src_dir}/`.")
+        parts.append(f"- You MUST keep new/changed implementation files under `{impl_root_display}`.")
         parts.append("")
     parts.append("## Plan requirements (important)")
     parts.append("The generated plan MUST include a `milestones` section.")
@@ -376,6 +378,7 @@ def make_bundle(
     *,
     extend_from_bundle: Path | None = None,
     extend_from_run: Path | None = None,
+    impl_root: Path | None = None,
 ) -> Path:
     bundles_root.mkdir(parents=True, exist_ok=True)
     bid = now_id()
@@ -385,6 +388,8 @@ def make_bundle(
     idea_path = resolve_path_maybe_relative(idea_path, repo_root=repo_root)
     idea_text = idea_path.read_text(encoding="utf-8")
     idea_slug = slug_component(idea_path.stem, default="idea")
+    impl_root_raw = impl_root if impl_root is not None else Path(".")
+    impl_root_abs, impl_root_rel = _resolve_impl_root_inside_repo(repo_root=repo_root, impl_root=impl_root_raw)
     support_resources = extract_support_resources(idea_text)
     support_paths_abs = _resolve_support_paths(idea_path, support_resources)
     support_paths_meta = [_path_for_meta(p, repo_root) for p in support_paths_abs]
@@ -423,6 +428,7 @@ def make_bundle(
         idea_text=idea_text,
         bundle_rel=str((Path("bundles") / bid).as_posix()),
         idea_slug=idea_slug,
+        impl_root_rel=impl_root_rel,
         extension_context=extension_context,
         support_paths=support_paths_meta,
     )
@@ -431,9 +437,10 @@ def make_bundle(
 
     meta = {
         "bundle_id": bid,
-        "idea_path": str(idea_path),
+        "idea_path": _path_for_meta(idea_path, repo_root),
         "idea_slug": idea_slug,
         "bundle_dir": str((Path("bundles")/bid).as_posix()),
+        "impl_root": _path_for_meta(impl_root_abs, repo_root),
         "repo_head": git_head(repo_root),
         "idea_sha256": sha256_text(idea_text),
         "support_paths": support_paths_meta,

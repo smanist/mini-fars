@@ -99,16 +99,17 @@ def test_build_prompt_includes_idea_prefixed_run_output_paths(tmp_path) -> None:
     assert "runs/heat_equation_run_<timestamp>/metrics.json" in prompt
 
 
-def test_build_prompt_scopes_code_namespace_by_idea_slug(tmp_path) -> None:
+def test_build_prompt_scopes_allowed_paths_by_impl_root(tmp_path) -> None:
     prompt = build_prompt(
         repo_root=tmp_path,
         idea_text=IDEA_WITH_MILESTONES,
         bundle_rel="bundles/2026-03-05_104148",
         idea_slug="heat_equation",
+        impl_root_rel="experiments/heat_equation",
     )
-    assert "- src/minifars_exp/heat_equation/**" in prompt
-    assert "Create this idea's code under: `src/minifars_exp/heat_equation/`" in prompt
-    assert "python -m minifars_exp.heat_equation.run_experiment --config bundles/2026-03-05_104148/plan.generated.yaml" in prompt
+    assert "- experiments/heat_equation/**" in prompt
+    assert "Put all new/changed implementation files under: `experiments/heat_equation`" in prompt
+    assert "run.command MUST consume the generated plan file at `bundles/2026-03-05_104148/plan.generated.yaml`" in prompt
 
 
 def test_build_prompt_extension_allows_import_but_forbids_parent_overwrite(tmp_path) -> None:
@@ -123,10 +124,8 @@ def test_build_prompt_extension_allows_import_but_forbids_parent_overwrite(tmp_p
             "parent_idea_slug": "idea_a",
         },
     )
-    assert "- src/minifars_exp/idea_a/**" in prompt
-    assert "You MAY import/call parent idea code via `minifars_exp.idea_a`." in prompt
-    assert "You MUST put new/changed idea-B experiment code under `src/minifars_exp/idea_b/`." in prompt
-    assert "You MUST NOT edit parent idea code under `src/minifars_exp/idea_a/`." in prompt
+    assert "You MAY read files from the parent run outputs." in prompt
+    assert "You MUST keep new/changed implementation files under `.`." in prompt
 
 
 def test_build_prompt_includes_support_resources_readonly_section(tmp_path) -> None:
@@ -354,15 +353,101 @@ def test_bundle_parser_extend_and_idea_are_mutually_exclusive() -> None:
     raise AssertionError("Expected parser failure for mutually exclusive --idea/--extend")
 
 
+def test_parser_accepts_repo_flag_for_all_subcommands() -> None:
+    parser = build_parser()
+    parser.parse_args(["bundle", "--repo", "/tmp/r", "--idea", "ideas/i.md"])
+    parser.parse_args(["auto", "--repo", "/tmp/r", "--bundle", "bundles/B001"])
+    parser.parse_args(["codex", "--repo", "/tmp/r", "--bundle", "bundles/B001"])
+    parser.parse_args(["run", "--repo", "/tmp/r", "--bundle", "bundles/B001"])
+    parser.parse_args(["check", "--repo", "/tmp/r", "--bundle", "bundles/B001"])
+
+
 def test_resolve_bundle_request_requires_from_bundle_with_extend() -> None:
     parser = build_parser()
     ns = parser.parse_args(["bundle", "--extend", "idea_b.md"])
     try:
-        resolve_bundle_request(ns)
+        resolve_bundle_request(ns, repo_root=Path("/tmp/repo"))
     except SystemExit as e:
         assert "--from-bundle is required with --extend." in str(e)
         return
     raise AssertionError("Expected SystemExit for missing --from-bundle")
+
+
+def test_resolve_bundle_request_resolves_all_relative_paths_against_repo(tmp_path) -> None:
+    repo_root = tmp_path / "target_repo"
+    repo_root.mkdir(parents=True, exist_ok=True)
+    parser = build_parser()
+    ns = parser.parse_args(
+        [
+            "bundle",
+            "--repo",
+            str(repo_root),
+            "--extend",
+            "ideas/idea_b.md",
+            "--from-bundle",
+            "bundles/A001",
+            "--from-run",
+            "runs/idea_a_run_01",
+            "--impl-root",
+            "experiments/idea_b",
+        ]
+    )
+    idea_path, from_bundle, from_run, impl_root = resolve_bundle_request(ns, repo_root=repo_root)
+    assert idea_path == repo_root / "ideas" / "idea_b.md"
+    assert from_bundle == repo_root / "bundles" / "A001"
+    assert from_run == repo_root / "runs" / "idea_a_run_01"
+    assert impl_root == repo_root / "experiments" / "idea_b"
+
+
+def test_make_bundle_rejects_impl_root_outside_repo(tmp_path) -> None:
+    repo_root = tmp_path / "target_repo"
+    repo_root.mkdir(parents=True, exist_ok=True)
+    (repo_root / "ideas").mkdir(parents=True, exist_ok=True)
+    idea_path = repo_root / "ideas" / "idea.md"
+    idea_path.write_text("# Title: X\n", encoding="utf-8")
+    try:
+        make_bundle(
+            repo_root=repo_root,
+            idea_path=idea_path,
+            bundles_root=repo_root / "bundles",
+            impl_root=Path("../outside"),
+        )
+    except ValueError as e:
+        assert "--impl-root must resolve inside target repo" in str(e)
+        return
+    raise AssertionError("Expected ValueError for impl_root outside repo")
+
+
+def test_make_bundle_accepts_absolute_external_idea_path(tmp_path) -> None:
+    repo_root = tmp_path / "target_repo"
+    repo_root.mkdir(parents=True, exist_ok=True)
+    external_idea = tmp_path / "external_idea.md"
+    external_idea.write_text("# Title: External\n", encoding="utf-8")
+    out = make_bundle(
+        repo_root=repo_root,
+        idea_path=external_idea.resolve(),
+        bundles_root=repo_root / "bundles",
+    )
+    meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
+    assert meta["idea_path"] == str(external_idea.resolve())
+
+
+def test_make_bundle_records_impl_root_and_constraints_prompt(tmp_path) -> None:
+    repo_root = tmp_path
+    (repo_root / "ideas").mkdir(parents=True, exist_ok=True)
+    idea_path = repo_root / "ideas" / "idea_impl_root.md"
+    idea_path.write_text("# Title: Impl root\n", encoding="utf-8")
+    out = make_bundle(
+        repo_root=repo_root,
+        idea_path=idea_path,
+        bundles_root=repo_root / "bundles",
+        impl_root=Path("experiments/idea_x"),
+    )
+    meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
+    prompt = (out / "prompt.md").read_text(encoding="utf-8")
+    assert meta["impl_root"] == "experiments/idea_x"
+    assert "- experiments/idea_x/**" in prompt
+    assert "Put all new/changed implementation files under: `experiments/idea_x`" in prompt
 
 
 def test_make_bundle_extension_prefers_tagged_parent_run(tmp_path) -> None:
@@ -398,7 +483,7 @@ def test_make_bundle_extension_prefers_tagged_parent_run(tmp_path) -> None:
     assert "## Extension Context" in prompt
     assert "Parent run (default reference): `runs/idea_a_run_tagged`" in prompt
     assert "MUST NOT modify, delete, or rename anything under the parent run directory." in prompt
-    assert "You MAY import/call parent idea code via `minifars_exp.idea_a`." in prompt
+    assert "You MUST keep new/changed implementation files under `.`." in prompt
 
 
 def test_make_bundle_extension_fails_without_valid_parent_run(tmp_path) -> None:
@@ -465,6 +550,7 @@ def test_make_bundle_collects_support_paths_from_idea_section(tmp_path) -> None:
     meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
     prompt = (out / "prompt.md").read_text(encoding="utf-8")
 
+    assert meta["impl_root"] == "."
     assert meta["support_paths"][0] == "ideas/data/input.csv"
     assert Path(meta["support_paths"][1]).is_absolute()
     assert "## Support Resources (read-only)" in prompt

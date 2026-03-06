@@ -1,10 +1,13 @@
 # mini-fars (generic, Codex-backed auto mode)
 
-User provides only an **idea.md**. `mini-fars bundle` generates a **prompt bundle**.
-`mini-fars auto` then runs Codex + milestone verification automatically.
+`mini-fars` is a standalone automation tool. It operates on a **target repository**
+provided by `--repo`.
+
+User provides an **idea.md**. `mini-fars bundle` generates a **prompt bundle**.
+`mini-fars auto` then runs Codex + milestone verification automatically in the target repo.
 Codex will:
 1) create `bundles/<id>/plan.generated.yaml` (generic schema)
-2) implement the experiment code in the repo
+2) implement code in the target repo (constrained by `--impl-root`)
 3) ensure `mini-fars run --bundle bundles/<id>` works under the specified walltime
 
 No API key needed (Stage-2).
@@ -12,40 +15,56 @@ No API key needed (Stage-2).
 ## Quickstart
 
 ```bash
+# Install mini-fars as an isolated tool (recommended).
+pipx install --editable /path/to/mini-fars
+
+# In each target repo, use its own .venv for project dependencies.
+cd /path/to/target-repo
 python -m venv .venv
 source .venv/bin/activate
-pip install -e .
 
-git init
-git add .
-git commit -m "mini-fars scaffold"
-
-mini-fars bundle --idea ideas/example_idea.md
+# You can run mini-fars from anywhere by passing --repo.
+mini-fars bundle --repo /path/to/target-repo --idea ideas/example_idea.md
 
 # Extension workflow (idea B extends completed idea A):
-# mini-fars bundle --extend ideas/idea_b.md --from-bundle bundles/<idea_a_bundle_id>
+# mini-fars bundle --repo /path/to/target-repo --extend ideas/idea_b.md --from-bundle bundles/<idea_a_bundle_id>
 # Optional explicit parent run override:
-# mini-fars bundle --extend ideas/idea_b.md --from-bundle bundles/<idea_a_bundle_id> --from-run runs/<idea_a_run_dir>
+# mini-fars bundle --repo /path/to/target-repo --extend ideas/idea_b.md --from-bundle bundles/<idea_a_bundle_id> --from-run runs/<idea_a_run_dir>
 
 # Recommended default path:
-mini-fars auto --bundle bundles/<id>
+mini-fars auto --repo /path/to/target-repo --bundle bundles/<id>
 
 # Manual fallback:
-# mini-fars codex --bundle bundles/<id>
-# mini-fars run   --bundle bundles/<id>
-# mini-fars check --bundle bundles/<id>
+# mini-fars codex --repo /path/to/target-repo --bundle bundles/<id>
+# mini-fars run   --repo /path/to/target-repo --bundle bundles/<id>
+# mini-fars check --repo /path/to/target-repo --bundle bundles/<id>
 ```
 
-Outputs should be written by your experiment code under:
+## Python environments (recommended)
+
+- `mini-fars` itself should be installed once via `pipx` (tool environment).
+- Each target repo should have its own local `.venv` for project/runtime dependencies.
+- `--repo` controls filesystem context only; it does not pick Python interpreters automatically.
+- For reliable execution, ensure generated `run.command` uses the target repo interpreter explicitly, for example:
+  - `./.venv/bin/python ...`
+- A practical way to enforce this is to state it in the idea file `## Notes` section.
+
+Artifacts are stored in the target repo root:
+- bundles/<id>/...
 - runs/<idea>_run_<timestamp>/metrics.json
 - runs/<idea>_run_<timestamp>/report.md
 - runs/<idea>_run_<timestamp>/figures/*.png (optional but recommended)
 
-Experiment code should be namespaced by idea under `src/minifars_exp/<idea>/`
-(for example `python -m minifars_exp.<idea>.run_experiment ...`).
-
 `mini-fars auto` logs are written under `runs/<idea>_auto_<timestamp>/`.
 `mini-fars run` execution logs are written as `runs/<idea>_runner_<timestamp>.log`.
+
+## Implementation root (`--impl-root`)
+
+`mini-fars bundle` accepts `--impl-root` to constrain generated implementation edits.
+
+- Default: repo root (`.`), which allows edits anywhere in the target repo.
+- If set, Codex should only create/edit implementation files under that subtree.
+- `--impl-root` must resolve inside `--repo`, otherwise bundle creation fails.
 
 ## How `mini-fars run` works
 

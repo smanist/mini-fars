@@ -2,6 +2,15 @@
 
 Use this schema to write `idea.md` files that are format-consistent for `mini-fars`.
 
+Operational note:
+- `idea.md` may live inside or outside the target repo.
+- With `mini-fars bundle --repo <target_repo>`, all relative CLI paths are resolved against `<target_repo>`.
+- Support resource paths inside the idea file are resolved against the idea file directory.
+- Recommended environment model:
+  - install `mini-fars` separately as a tool (for example via `pipx`)
+  - keep one `.venv` per target repo
+  - ask for `run.command` to use `./.venv/bin/python` explicitly
+
 ## Required structure
 
 1. A title heading:
@@ -25,7 +34,7 @@ Use this schema to write `idea.md` files that are format-consistent for `mini-fa
 ### Support resources rules
 
 - Each entry must be a bullet path line: `- path/to/file_or_dir`
-- Backtick wrapping is allowed: ``- `path/to/file` ``
+- Backtick wrapping is allowed (for example: `- \`path/to/file\``).
 - Paths may be files or directories.
 - Relative paths are resolved against the idea file directory.
 - If `## Support Resources` exists but has no valid bullet paths, bundle creation fails.
@@ -62,6 +71,7 @@ Use this schema to write `idea.md` files that are format-consistent for `mini-fa
 
 ## Notes
 - <extra implementation guidance>
+- run.command should use `./.venv/bin/python` (target repo interpreter).
 ```
 
 ## Minimal valid example
