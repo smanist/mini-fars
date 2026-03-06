@@ -1,7 +1,7 @@
-# mini-fars (generic, Codex plan-mode)
+# mini-fars (generic, Codex-backed auto mode)
 
 User provides only an **idea.md**. `mini-fars bundle` generates a **prompt bundle**.
-Paste the prompt into the **local Codex app** (plan mode + agent mode).
+`mini-fars auto` then runs Codex + milestone verification automatically.
 Codex will:
 1) create `bundles/<id>/plan.generated.yaml` (generic schema)
 2) implement the experiment code in the repo
@@ -22,11 +22,13 @@ git commit -m "mini-fars scaffold"
 
 mini-fars bundle --idea ideas/example_idea.md
 
-# Paste bundles/<id>/prompt.md into local Codex app.
-# IMPORTANT: run Codex in *plan mode first*, then let it implement.
+# Recommended default path:
+mini-fars auto --bundle bundles/<id>
 
-mini-fars run   --bundle bundles/<id>
-mini-fars check --bundle bundles/<id>
+# Manual fallback:
+# mini-fars codex --bundle bundles/<id>
+# mini-fars run   --bundle bundles/<id>
+# mini-fars check --bundle bundles/<id>
 ```
 
 Outputs should be written by your experiment code under:

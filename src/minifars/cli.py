@@ -53,7 +53,7 @@ def main():
     ap_a.add_argument("--retries", type=int, default=2)
     ap_a.set_defaults(cmd="auto")
 
-    ap_b = sub.add_parser("bundle", help="Generate bundles/<id>/prompt.md for local Codex (plan+build).")
+    ap_b = sub.add_parser("bundle", help="Generate bundles/<id>/prompt.md; default next step is `mini-fars auto`.")
     ap_b.add_argument("--idea", required=True)
     ap_b.set_defaults(cmd="bundle")
 
@@ -76,7 +76,8 @@ def main():
     if args.cmd == "bundle":
         bdir = make_bundle(repo_root, idea_path=Path(args.idea), bundles_root=repo_root / "bundles")
         print(f"Bundle created: {bdir}")
-        print(f"Run Codex: mini-fars codex --bundle {bdir}")
+        print(f"Run Auto (recommended): mini-fars auto --bundle {bdir}")
+        print(f"Manual fallback: mini-fars codex --bundle {bdir}")
         return
 
     bdir = Path(args.bundle)
