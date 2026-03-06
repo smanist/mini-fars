@@ -41,6 +41,9 @@ Outputs should be written by your experiment code under:
 - runs/<idea>_run_<timestamp>/report.md
 - runs/<idea>_run_<timestamp>/figures/*.png (optional but recommended)
 
+Experiment code should be namespaced by idea under `src/minifars_exp/<idea>/`
+(for example `python -m minifars_exp.<idea>.run_experiment ...`).
+
 `mini-fars auto` logs are written under `runs/<idea>_auto_<timestamp>/`.
 `mini-fars run` execution logs are written as `runs/<idea>_runner_<timestamp>.log`.
 

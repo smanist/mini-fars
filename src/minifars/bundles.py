@@ -160,13 +160,16 @@ def build_prompt(
     tree = repo_tree(repo_root)
     user_milestones = extract_idea_milestones(idea_text)
     idea_slug = slug_component(idea_slug, default="idea")
+    idea_src_dir = f"src/minifars_exp/{idea_slug}"
+    idea_module = f"minifars_exp.{idea_slug}"
 
     # Strongly pin locations so Codex doesn't restructure the repo.
     allowed_create = [
-        "src/minifars_exp/**",
+        f"{idea_src_dir}/**",
         f"{bundle_rel}/plan.generated.yaml",
     ]
     allowed_edit = [
+        f"{idea_src_dir}/**",
         "src/minifars/**",  # only if necessary for integration
         f"{bundle_rel}/plan.generated.yaml",
     ]
@@ -176,6 +179,18 @@ def build_prompt(
         "src/minifars/runner.py",
         "src/minifars/cli.py",
     ]
+    parent_bundle = ""
+    parent_run_dir = ""
+    parent_idea_slug = ""
+    parent_src_dir = ""
+    parent_module = ""
+    if extension_context:
+        parent_bundle = extension_context.get("parent_bundle", "")
+        parent_run_dir = extension_context.get("parent_run_dir", "")
+        parent_idea_slug = slug_component(extension_context.get("parent_idea_slug", ""), default="idea")
+        parent_src_dir = f"src/minifars_exp/{parent_idea_slug}"
+        parent_module = f"minifars_exp.{parent_idea_slug}"
+        forbidden_edit.append(f"{parent_src_dir}/**")
 
     parts = []
     parts.append("You are Codex running locally and you CAN edit the repository files directly.")
@@ -206,8 +221,9 @@ def build_prompt(
     parts.append("")
     parts.append("## Required integration contract")
     parts.append("Your implementation MUST provide a runnable entrypoint referenced by plan.run.command.")
-    parts.append("Recommendation: create `src/minifars_exp/run_experiment.py` and set:")
-    parts.append(f"- run.command: `python -m minifars_exp.run_experiment --config {bundle_rel}/plan.generated.yaml`")
+    parts.append(f"Create this idea's code under: `{idea_src_dir}/`")
+    parts.append("Recommendation: create `run_experiment.py` there and set:")
+    parts.append(f"- run.command: `python -m {idea_module}.run_experiment --config {bundle_rel}/plan.generated.yaml`")
     parts.append("")
     parts.append("## Required outputs")
     parts.append("Use this run-id prefix for grouping:")
@@ -225,17 +241,19 @@ def build_prompt(
     parts.append("```")
     parts.append("")
     if extension_context:
-        parent_bundle = extension_context.get("parent_bundle", "")
-        parent_run_dir = extension_context.get("parent_run_dir", "")
         parts.append("## Extension Context")
         parts.append("This idea extends a completed parent bundle.")
         if parent_bundle:
             parts.append(f"- Parent bundle: `{parent_bundle}`")
         if parent_run_dir:
             parts.append(f"- Parent run (default reference): `{parent_run_dir}`")
+        parts.append(f"- Parent idea code path: `{parent_src_dir}/`")
+        parts.append(f"- Parent idea module: `{parent_module}`")
         parts.append("- You MAY read files from the parent run outputs.")
         parts.append("- You MUST NOT modify, delete, or rename anything under the parent run directory.")
-        parts.append("- You MAY reuse and modify existing source code in this repository as needed.")
+        parts.append(f"- You MAY import/call parent idea code via `{parent_module}`.")
+        parts.append(f"- You MUST put new/changed idea-B experiment code under `{idea_src_dir}/`.")
+        parts.append(f"- You MUST NOT edit parent idea code under `{parent_src_dir}/`.")
         parts.append("")
     parts.append("## Plan requirements (important)")
     parts.append("The generated plan MUST include a `milestones` section.")
@@ -356,6 +374,7 @@ def make_bundle(
         extension_context = {
             "parent_bundle": _path_for_meta(parent_bundle_dir, repo_root),
             "parent_run_dir": _path_for_meta(parent_run_dir, repo_root),
+            "parent_idea_slug": idea_slug_from_bundle(parent_bundle_dir, repo_root=repo_root, default="idea"),
         }
 
     prompt = build_prompt(

@@ -72,6 +72,36 @@ def test_build_prompt_includes_idea_prefixed_run_output_paths(tmp_path) -> None:
     assert "runs/heat_equation_run_<timestamp>/metrics.json" in prompt
 
 
+def test_build_prompt_scopes_code_namespace_by_idea_slug(tmp_path) -> None:
+    prompt = build_prompt(
+        repo_root=tmp_path,
+        idea_text=IDEA_WITH_MILESTONES,
+        bundle_rel="bundles/2026-03-05_104148",
+        idea_slug="heat_equation",
+    )
+    assert "- src/minifars_exp/heat_equation/**" in prompt
+    assert "Create this idea's code under: `src/minifars_exp/heat_equation/`" in prompt
+    assert "python -m minifars_exp.heat_equation.run_experiment --config bundles/2026-03-05_104148/plan.generated.yaml" in prompt
+
+
+def test_build_prompt_extension_allows_import_but_forbids_parent_overwrite(tmp_path) -> None:
+    prompt = build_prompt(
+        repo_root=tmp_path,
+        idea_text=IDEA_WITH_MILESTONES,
+        bundle_rel="bundles/2026-03-05_104148",
+        idea_slug="idea_b",
+        extension_context={
+            "parent_bundle": "bundles/A001",
+            "parent_run_dir": "runs/idea_a_run_2026",
+            "parent_idea_slug": "idea_a",
+        },
+    )
+    assert "- src/minifars_exp/idea_a/**" in prompt
+    assert "You MAY import/call parent idea code via `minifars_exp.idea_a`." in prompt
+    assert "You MUST put new/changed idea-B experiment code under `src/minifars_exp/idea_b/`." in prompt
+    assert "You MUST NOT edit parent idea code under `src/minifars_exp/idea_a/`." in prompt
+
+
 def test_validate_user_milestones_accepts_valid_mapping() -> None:
     idea_milestones = extract_idea_milestones(IDEA_WITH_MILESTONES)
     plan = {
@@ -328,6 +358,7 @@ def test_make_bundle_extension_prefers_tagged_parent_run(tmp_path) -> None:
     assert "## Extension Context" in prompt
     assert "Parent run (default reference): `runs/idea_a_run_tagged`" in prompt
     assert "MUST NOT modify, delete, or rename anything under the parent run directory." in prompt
+    assert "You MAY import/call parent idea code via `minifars_exp.idea_a`." in prompt
 
 
 def test_make_bundle_extension_fails_without_valid_parent_run(tmp_path) -> None:
