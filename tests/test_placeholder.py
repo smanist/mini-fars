@@ -4,6 +4,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from unittest import mock
 
 from minifars.auto import (
     _coerce_verify_cmd,
@@ -16,8 +17,8 @@ from minifars.auto import (
 )
 from minifars.bundles import build_prompt, make_bundle
 from minifars.checks import latest_run_dir
-from minifars.cli import build_parser, resolve_bundle_request
-from minifars.idea_milestones import extract_idea_milestones
+from minifars.cli import _run_codex_guarded, build_parser, resolve_bundle_request
+from minifars.idea_milestones import extract_idea_milestones, extract_support_resources
 from minifars.runner import _build_run_env, _font_cache_ready, run_bundle
 from minifars.utils import RUN_META_FILENAME, idea_slug_from_bundle
 
@@ -38,6 +39,17 @@ IDEA_WITH_MILESTONES = """# Title: Example
 - p_est >= 1.8
 """
 
+IDEA_WITH_SUPPORT = """# Title: Support Demo
+
+## Support Resources
+- data/input.csv
+- `../shared/notes.md`
+
+## Milestones
+### M1: smoke
+**Goal:** Run a smoke check.
+"""
+
 
 def test_extract_idea_milestones_parses_markdown() -> None:
     milestones = extract_idea_milestones(IDEA_WITH_MILESTONES)
@@ -47,6 +59,21 @@ def test_extract_idea_milestones_parses_markdown() -> None:
     assert milestones[0].verify == ["residual_inf <= 1e-10", "max_error <= 1e-4"]
     assert milestones[1].depends_on == "M1"
     assert milestones[1].verify == ["p_est >= 1.8"]
+
+
+def test_extract_support_resources_parses_bullets_and_backticks() -> None:
+    resources = extract_support_resources(IDEA_WITH_SUPPORT)
+    assert resources == ["data/input.csv", "../shared/notes.md"]
+
+
+def test_extract_support_resources_rejects_present_but_empty_section() -> None:
+    idea = "# T\n\n## Support Resources\nnot-a-bullet\n"
+    try:
+        extract_support_resources(idea)
+    except ValueError as e:
+        assert "Support Resources section is present but has no valid bullet path entries." in str(e)
+        return
+    raise AssertionError("Expected ValueError for malformed support resources section")
 
 
 def test_build_prompt_requires_u_milestones(tmp_path) -> None:
@@ -100,6 +127,19 @@ def test_build_prompt_extension_allows_import_but_forbids_parent_overwrite(tmp_p
     assert "You MAY import/call parent idea code via `minifars_exp.idea_a`." in prompt
     assert "You MUST put new/changed idea-B experiment code under `src/minifars_exp/idea_b/`." in prompt
     assert "You MUST NOT edit parent idea code under `src/minifars_exp/idea_a/`." in prompt
+
+
+def test_build_prompt_includes_support_resources_readonly_section(tmp_path) -> None:
+    prompt = build_prompt(
+        repo_root=tmp_path,
+        idea_text=IDEA_WITH_MILESTONES,
+        bundle_rel="bundles/2026-03-05_104148",
+        support_paths=["support/data.csv", "/tmp/shared/derivation.md"],
+    )
+    assert "## Support Resources (read-only)" in prompt
+    assert "- `support/data.csv`" in prompt
+    assert "- `/tmp/shared/derivation.md`" in prompt
+    assert "You MUST NOT modify, delete, or rename any support resource path listed above." in prompt
 
 
 def test_validate_user_milestones_accepts_valid_mapping() -> None:
@@ -400,6 +440,62 @@ def test_make_bundle_extension_from_run_override(tmp_path) -> None:
     assert meta["parent_run_dir"] == "runs/manual_override"
 
 
+def test_make_bundle_collects_support_paths_from_idea_section(tmp_path) -> None:
+    repo_root = tmp_path
+    idea_dir = repo_root / "ideas"
+    idea_dir.mkdir(parents=True, exist_ok=True)
+    (idea_dir / "data").mkdir(parents=True, exist_ok=True)
+    (idea_dir / "data" / "input.csv").write_text("x\n1\n", encoding="utf-8")
+    external = repo_root.parent / "support_external_notes.md"
+    external.write_text("# notes\n", encoding="utf-8")
+    idea = (
+        "# Title: With support\n\n"
+        "## Support Resources\n"
+        "- data/input.csv\n"
+        "- ../../support_external_notes.md\n"
+    )
+    idea_path = idea_dir / "idea_support.md"
+    idea_path.write_text(idea, encoding="utf-8")
+
+    out = make_bundle(
+        repo_root=repo_root,
+        idea_path=idea_path,
+        bundles_root=repo_root / "bundles",
+    )
+    meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
+    prompt = (out / "prompt.md").read_text(encoding="utf-8")
+
+    assert meta["support_paths"][0] == "ideas/data/input.csv"
+    assert Path(meta["support_paths"][1]).is_absolute()
+    assert "## Support Resources (read-only)" in prompt
+    assert "`ideas/data/input.csv`" in prompt
+    assert f"`{external.resolve()}`" in prompt
+
+
+def test_make_bundle_fails_fast_when_support_path_missing(tmp_path) -> None:
+    repo_root = tmp_path
+    idea_dir = repo_root / "ideas"
+    idea_dir.mkdir(parents=True, exist_ok=True)
+    idea_path = idea_dir / "idea_support_missing.md"
+    idea_path.write_text(
+        "# Title: Missing support\n\n"
+        "## Support Resources\n"
+        "- data/does_not_exist.csv\n",
+        encoding="utf-8",
+    )
+
+    try:
+        make_bundle(
+            repo_root=repo_root,
+            idea_path=idea_path,
+            bundles_root=repo_root / "bundles",
+        )
+    except FileNotFoundError as e:
+        assert "Support resource does not exist" in str(e)
+        return
+    raise AssertionError("Expected FileNotFoundError for missing support resource")
+
+
 def test_run_bundle_writes_run_meta_for_new_run_dir(tmp_path) -> None:
     repo_root = tmp_path
     bundle = repo_root / "bundles" / "B100"
@@ -469,9 +565,45 @@ def test_run_bundle_readonly_parent_guard_blocks_mutation(tmp_path) -> None:
     try:
         run_bundle(repo_root=repo_root, bundle_dir=bundle)
     except RuntimeError as e:
-        assert "Parent run directory was modified" in str(e)
+        assert "Read-only resources were modified" in str(e)
         return
     raise AssertionError("Expected parent read-only guard failure")
+
+
+def test_run_bundle_readonly_support_file_guard_blocks_mutation(tmp_path) -> None:
+    repo_root = tmp_path
+    support_file = repo_root / "support.txt"
+    support_file.write_text("v1\n", encoding="utf-8")
+    bundle = repo_root / "bundles" / "B201"
+    bundle.mkdir(parents=True, exist_ok=True)
+    (bundle / "meta.json").write_text(
+        json.dumps(
+            {
+                "bundle_id": "B201",
+                "bundle_dir": "bundles/B201",
+                "idea_slug": "idea_b",
+                "idea_path": "ideas/idea_b.md",
+                "support_paths": ["support.txt"],
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (bundle / "plan.generated.yaml").write_text(
+        "run:\n"
+        "  walltime_minutes: 1\n"
+        "  command: >-\n"
+        f"    {sys.executable} -c \"from pathlib import Path; Path('support.txt').write_text('mutated', encoding='utf-8')\"\n",
+        encoding="utf-8",
+    )
+
+    try:
+        run_bundle(repo_root=repo_root, bundle_dir=bundle)
+    except RuntimeError as e:
+        assert "Read-only resources were modified" in str(e)
+        return
+    raise AssertionError("Expected support file read-only guard failure")
 
 
 def test_run_cmd_guarded_blocks_parent_run_mutation(tmp_path) -> None:
@@ -484,6 +616,65 @@ def test_run_cmd_guarded_blocks_parent_run_mutation(tmp_path) -> None:
     try:
         _run_cmd_guarded(cmd, cwd=tmp_path, timeout_sec=10, parent_run_dir=parent_run)
     except RuntimeError as e:
-        assert "Parent run directory was modified during verify command" in str(e)
+        assert "Read-only resources were modified during verify command" in str(e)
         return
     raise AssertionError("Expected parent read-only guard failure in auto verify command")
+
+
+def test_run_cmd_guarded_blocks_support_directory_mutation(tmp_path) -> None:
+    support_dir = tmp_path / "support"
+    support_dir.mkdir(parents=True, exist_ok=True)
+    (support_dir / "data.txt").write_text("a\n", encoding="utf-8")
+    cmd = (
+        f"{sys.executable} -c \"from pathlib import Path; "
+        "Path('support/data.txt').write_text('b', encoding='utf-8')\""
+    )
+    try:
+        _run_cmd_guarded(cmd, cwd=tmp_path, timeout_sec=10, readonly_targets=[support_dir])
+    except RuntimeError as e:
+        assert "Read-only resources were modified during verify command" in str(e)
+        return
+    raise AssertionError("Expected support directory read-only guard failure")
+
+
+def test_run_cmd_guarded_allows_read_only_access(tmp_path) -> None:
+    support_file = tmp_path / "support.txt"
+    support_file.write_text("v1\n", encoding="utf-8")
+    cmd = f"{sys.executable} -c \"from pathlib import Path; print(Path('support.txt').read_text())\""
+    rc, _out = _run_cmd_guarded(cmd, cwd=tmp_path, timeout_sec=10, readonly_targets=[support_file])
+    assert rc == 0
+
+
+def test_run_codex_guarded_blocks_support_mutation(tmp_path) -> None:
+    repo_root = tmp_path
+    bundle = repo_root / "bundles" / "C001"
+    bundle.mkdir(parents=True, exist_ok=True)
+    support_file = repo_root / "support.txt"
+    support_file.write_text("v1\n", encoding="utf-8")
+    prompt_path = bundle / "prompt.md"
+    prompt_path.write_text("prompt\n", encoding="utf-8")
+    (bundle / "meta.json").write_text(
+        json.dumps(
+            {
+                "bundle_id": "C001",
+                "bundle_dir": "bundles/C001",
+                "idea_slug": "idea_c",
+                "idea_path": "ideas/idea_c.md",
+                "support_paths": ["support.txt"],
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    def _fake_run_codex(prompt_path: Path, repo_root: Path, full_auto: bool = True) -> None:
+        Path(repo_root / "support.txt").write_text("mutated\n", encoding="utf-8")
+
+    with mock.patch("minifars.cli._run_codex", side_effect=_fake_run_codex):
+        try:
+            _run_codex_guarded(prompt_path=prompt_path, repo_root=repo_root, bundle_dir=bundle, full_auto=True)
+        except RuntimeError as e:
+            assert "Read-only resources were modified during `mini-fars codex`" in str(e)
+            return
+    raise AssertionError("Expected codex read-only guard failure for support mutation")

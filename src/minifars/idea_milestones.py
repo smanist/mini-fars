@@ -131,3 +131,44 @@ def extract_idea_milestones(idea_text: str) -> list[IdeaMilestone]:
         milestones.append(ms)
 
     return milestones
+
+
+def _strip_optional_backticks(text: str) -> str:
+    s = text.strip()
+    if len(s) >= 2 and s.startswith("`") and s.endswith("`"):
+        return s[1:-1].strip()
+    return s
+
+
+def extract_support_resources(idea_text: str) -> list[str]:
+    """
+    Parse optional markdown support resources from an idea file.
+
+    Expected shape:
+    - ## Support Resources
+      - path/to/file_or_dir
+      - `optional/backtick/wrapped/path`
+    """
+    lines = idea_text.splitlines()
+    section = _extract_section(lines, "Support Resources")
+    if section is None:
+        return []
+
+    _, section_lines = section
+    resources: list[str] = []
+
+    for raw in section_lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if not line.startswith("- "):
+            continue
+        value = _strip_optional_backticks(line[2:].strip())
+        if value:
+            resources.append(value)
+
+    if not resources:
+        raise ValueError(
+            "Support Resources section is present but has no valid bullet path entries."
+        )
+    return resources

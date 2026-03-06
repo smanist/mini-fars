@@ -93,6 +93,57 @@ def parent_run_dir_from_bundle_meta(bundle_dir: str | Path, repo_root: str | Pat
     return resolve_path_maybe_relative(raw, repo_root=repo_root)
 
 
+def support_paths_from_bundle_meta(bundle_dir: str | Path, repo_root: str | Path | None = None) -> list[Path]:
+    meta = load_bundle_meta(bundle_dir)
+    raw = meta.get("support_paths", [])
+    if not isinstance(raw, list):
+        return []
+
+    out: list[Path] = []
+    seen: set[str] = set()
+    for item in raw:
+        path_raw = str(item).strip()
+        if not path_raw:
+            continue
+        path = resolve_path_maybe_relative(path_raw, repo_root=repo_root)
+        path_resolved = path.resolve()
+        key = str(path_resolved)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(path_resolved)
+    return out
+
+
+def readonly_targets_from_bundle_meta(bundle_dir: str | Path, repo_root: str | Path | None = None) -> list[Path]:
+    out: list[Path] = []
+    seen: set[str] = set()
+
+    parent = parent_run_dir_from_bundle_meta(bundle_dir, repo_root=repo_root)
+    if parent is not None:
+        parent_resolved = parent.resolve()
+        key = str(parent_resolved)
+        if key not in seen:
+            seen.add(key)
+            out.append(parent_resolved)
+
+    for support_path in support_paths_from_bundle_meta(bundle_dir, repo_root=repo_root):
+        key = str(support_path)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(support_path)
+    return out
+
+
+def validate_readonly_targets(paths: list[Path]) -> None:
+    for path in paths:
+        if not path.exists():
+            raise FileNotFoundError(f"Read-only target does not exist: {path}")
+        if not (path.is_file() or path.is_dir()):
+            raise ValueError(f"Read-only target must be a file or directory: {path}")
+
+
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -117,6 +168,49 @@ def snapshot_file_tree(root: str | Path) -> dict[str, str]:
             out[rel] = _sha256_file(p)
         except Exception:
             continue
+    return out
+
+
+def snapshot_readonly_targets(targets: list[str | Path]) -> dict[str, str]:
+    """
+    Snapshot mixed read-only targets (files and directories).
+
+    Keys are stable and include type/existence sentinels so additions, deletions,
+    and type changes are detectable via diff_file_snapshots.
+    """
+    out: dict[str, str] = {}
+    normalized: list[Path] = []
+    seen: set[str] = set()
+
+    for target in targets:
+        p = Path(target).resolve()
+        key = str(p)
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append(p)
+
+    for base in sorted(normalized, key=lambda p: str(p)):
+        base_key = str(base)
+        sentinel_key = f"{base_key}::__target__"
+        if not base.exists():
+            out[sentinel_key] = "missing"
+            continue
+        if base.is_file():
+            out[sentinel_key] = "file"
+            out[f"{base_key}::__file__"] = _sha256_file(base)
+            continue
+        if base.is_dir():
+            out[sentinel_key] = "dir"
+            for child in sorted(base.rglob("*")):
+                rel = child.relative_to(base).as_posix()
+                child_key = f"{base_key}::{rel}"
+                if child.is_dir():
+                    out[child_key] = "dir"
+                elif child.is_file():
+                    out[child_key] = _sha256_file(child)
+            continue
+        out[sentinel_key] = "other"
     return out
 
 

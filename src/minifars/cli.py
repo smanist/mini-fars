@@ -8,7 +8,13 @@ from .auto import auto_bundle
 from .bundles import make_bundle
 from .runner import run_bundle
 from .checks import latest_run_dir, check_run
-from .utils import load_yaml
+from .utils import (
+    diff_file_snapshots,
+    load_yaml,
+    readonly_targets_from_bundle_meta,
+    snapshot_readonly_targets,
+    validate_readonly_targets,
+)
 
 def _run_codex(prompt_path: Path, repo_root: Path, full_auto: bool = True) -> None:
     """
@@ -43,6 +49,27 @@ def _run_codex(prompt_path: Path, repo_root: Path, full_auto: bool = True) -> No
             + "\n\nSTDERR:\n"
             + p.stderr.decode("utf-8", errors="replace")
         )
+
+
+def _run_codex_guarded(
+    prompt_path: Path,
+    repo_root: Path,
+    bundle_dir: Path,
+    full_auto: bool = True,
+) -> None:
+    readonly_targets = readonly_targets_from_bundle_meta(bundle_dir=bundle_dir, repo_root=repo_root)
+    validate_readonly_targets(readonly_targets)
+    before = snapshot_readonly_targets(readonly_targets) if readonly_targets else {}
+    _run_codex(prompt_path=prompt_path, repo_root=repo_root, full_auto=full_auto)
+    if readonly_targets:
+        after = snapshot_readonly_targets(readonly_targets)
+        changes = diff_file_snapshots(before, after)
+        if changes:
+            preview = "; ".join(changes[:8])
+            raise RuntimeError(
+                "Read-only resources were modified during `mini-fars codex`. "
+                + f"Targets: {', '.join(str(p) for p in readonly_targets)}. Changes: {preview}"
+            )
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="mini-fars")
@@ -131,7 +158,12 @@ def main():
         prompt_path = bdir / "prompt.md"
         if not prompt_path.exists():
             raise SystemExit(f"Missing prompt: {prompt_path}")
-        _run_codex(prompt_path=prompt_path, repo_root=repo_root, full_auto=not args.no_full_auto)
+        _run_codex_guarded(
+            prompt_path=prompt_path,
+            repo_root=repo_root,
+            bundle_dir=bdir,
+            full_auto=not args.no_full_auto,
+        )
         print("Codex completed repo edits.")
         print(f"Expected plan: {bdir/'plan.generated.yaml'}")
         return

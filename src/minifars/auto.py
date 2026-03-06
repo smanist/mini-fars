@@ -14,8 +14,9 @@ from .utils import (
     load_bundle_meta,
     load_yaml,
     now_id,
-    parent_run_dir_from_bundle_meta,
-    snapshot_file_tree,
+    readonly_targets_from_bundle_meta,
+    snapshot_readonly_targets,
+    validate_readonly_targets,
 )
 
 def _require_codex_cli() -> None:
@@ -156,17 +157,17 @@ def _run_codex_exec(
         raise RuntimeError(f"codex exec failed (see {progress_log} and {events_jsonl})")
 
 
-def _assert_parent_run_unchanged(parent_run_dir: Path | None, before: dict[str, str], context: str) -> None:
-    if parent_run_dir is None:
+def _assert_readonly_targets_unchanged(readonly_targets: list[Path], before: dict[str, str], context: str) -> None:
+    if not readonly_targets:
         return
-    after = snapshot_file_tree(parent_run_dir)
+    after = snapshot_readonly_targets(readonly_targets)
     changes = diff_file_snapshots(before, after)
     if not changes:
         return
     preview = "; ".join(changes[:8])
     raise RuntimeError(
-        f"Parent run directory was modified during {context}: {parent_run_dir}. "
-        f"Changes: {preview}"
+        f"Read-only resources were modified during {context}. "
+        + f"Targets: {', '.join(str(p) for p in readonly_targets)}. Changes: {preview}"
     )
 
 
@@ -178,9 +179,9 @@ def _run_codex_exec_guarded(
     *,
     full_auto: bool,
     label: str | None,
-    parent_run_dir: Path | None,
+    readonly_targets: list[Path],
 ) -> None:
-    before = snapshot_file_tree(parent_run_dir) if parent_run_dir else {}
+    before = snapshot_readonly_targets(readonly_targets) if readonly_targets else {}
     _run_codex_exec(
         prompt_text,
         repo_root,
@@ -189,13 +190,26 @@ def _run_codex_exec_guarded(
         full_auto=full_auto,
         label=label,
     )
-    _assert_parent_run_unchanged(parent_run_dir, before, context=f"codex exec ({label or 'unlabeled'})")
+    _assert_readonly_targets_unchanged(
+        readonly_targets,
+        before,
+        context=f"codex exec ({label or 'unlabeled'})",
+    )
 
 
-def _run_cmd_guarded(cmd: str, cwd: Path, timeout_sec: int, parent_run_dir: Path | None) -> tuple[int, str]:
-    before = snapshot_file_tree(parent_run_dir) if parent_run_dir else {}
+def _run_cmd_guarded(
+    cmd: str,
+    cwd: Path,
+    timeout_sec: int,
+    parent_run_dir: Path | None = None,
+    readonly_targets: list[Path] | None = None,
+) -> tuple[int, str]:
+    targets = list(readonly_targets or [])
+    if not targets and parent_run_dir is not None:
+        targets = [parent_run_dir]
+    before = snapshot_readonly_targets(targets) if targets else {}
     rc, out = _run_cmd(cmd, cwd=cwd, timeout_sec=timeout_sec)
-    _assert_parent_run_unchanged(parent_run_dir, before, context=f"verify command `{cmd}`")
+    _assert_readonly_targets_unchanged(targets, before, context=f"verify command `{cmd}`")
     return rc, out
 
 def _read_prompt(bundle_dir: Path) -> str:
@@ -412,9 +426,8 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
     idea_slug = idea_slug_from_bundle(bundle_dir=bundle_dir, repo_root=repo_root, default="idea")
     run_dir = (repo_root / "runs" / f"{idea_slug}_auto_{run_id}")
     run_dir.mkdir(parents=True, exist_ok=True)
-    parent_run_dir = parent_run_dir_from_bundle_meta(bundle_dir=bundle_dir, repo_root=repo_root)
-    if parent_run_dir and not parent_run_dir.is_dir():
-        raise FileNotFoundError(f"Parent run directory does not exist: {parent_run_dir}")
+    readonly_targets = readonly_targets_from_bundle_meta(bundle_dir=bundle_dir, repo_root=repo_root)
+    validate_readonly_targets(readonly_targets)
 
     events_jsonl = run_dir / "codex.events.jsonl"
     progress_log = run_dir / "codex.progress.log"
@@ -430,7 +443,7 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
         progress_log,
         full_auto=True,
         label="phase_a_init",
-        parent_run_dir=parent_run_dir,
+        readonly_targets=readonly_targets,
     )
 
     idea_milestones = _load_idea_milestones(bundle_dir, repo_root)
@@ -451,7 +464,7 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
                 progress_log,
                 full_auto=True,
                 label=f"phase_a_missing_plan_retry{attempt + 1}",
-                parent_run_dir=parent_run_dir,
+                readonly_targets=readonly_targets,
             )
             continue
 
@@ -474,7 +487,7 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
                 progress_log,
                 full_auto=True,
                 label=f"phase_a_validation_retry{attempt + 1}",
-                parent_run_dir=parent_run_dir,
+                readonly_targets=readonly_targets,
             )
             continue
 
@@ -513,7 +526,7 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
             progress_log,
             full_auto=True,
             label=f"milestone_{ms_id}_attempt0",
-            parent_run_dir=parent_run_dir,
+            readonly_targets=readonly_targets,
         )
 
         for attempt in range(max_retries_per_milestone + 1):
@@ -538,7 +551,7 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
                     progress_log,
                     full_auto=True,
                     label=f"milestone_{ms_id}_retry{attempt + 1}",
-                    parent_run_dir=parent_run_dir,
+                    readonly_targets=readonly_targets,
                 )
                 continue
 
@@ -550,7 +563,7 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
                     vcmd,
                     cwd=repo_root,
                     timeout_sec=120,
-                    parent_run_dir=parent_run_dir,
+                    readonly_targets=readonly_targets,
                 )  # keep small, per verify
                 verify_chunks.append(f"$ {vcmd}\n(exit {rc})\n{out}")
                 if rc != 0:
@@ -582,7 +595,7 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
                 progress_log,
                 full_auto=True,
                 label=f"milestone_{ms_id}_retry{attempt + 1}",
-                parent_run_dir=parent_run_dir,
+                readonly_targets=readonly_targets,
             )
 
     return run_dir

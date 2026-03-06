@@ -6,7 +6,7 @@ import subprocess
 from typing import Any
 
 from .checks import check_run
-from .idea_milestones import extract_idea_milestones
+from .idea_milestones import extract_idea_milestones, extract_support_resources
 from .utils import (
     RUN_META_FILENAME,
     bundle_id_from_bundle_dir,
@@ -53,6 +53,34 @@ def _latest_by_mtime(paths: list[Path]) -> Path | None:
     if not paths:
         return None
     return max(paths, key=lambda p: (p.stat().st_mtime, p.name))
+
+
+def _resolve_support_paths(
+    idea_path: Path,
+    support_resources: list[str],
+) -> list[Path]:
+    out: list[Path] = []
+    seen: set[str] = set()
+    base_dir = idea_path.parent
+    for raw in support_resources:
+        resource = Path(raw)
+        if not resource.is_absolute():
+            resource = base_dir / resource
+        resolved = resource.resolve()
+        key = str(resolved)
+        if key in seen:
+            continue
+        seen.add(key)
+        if not resolved.exists():
+            raise FileNotFoundError(
+                f"Support resource does not exist: {raw} (resolved: {resolved})"
+            )
+        if not (resolved.is_file() or resolved.is_dir()):
+            raise ValueError(
+                f"Support resource must be a file or directory: {raw} (resolved: {resolved})"
+            )
+        out.append(resolved)
+    return out
 
 
 def _resolve_parent_run_dir(
@@ -156,6 +184,7 @@ def build_prompt(
     bundle_rel: str,
     idea_slug: str = "idea",
     extension_context: dict[str, str] | None = None,
+    support_paths: list[str] | None = None,
 ) -> str:
     tree = repo_tree(repo_root)
     user_milestones = extract_idea_milestones(idea_text)
@@ -240,6 +269,15 @@ def build_prompt(
     parts.append(PLAN_SCHEMA_DOC.rstrip())
     parts.append("```")
     parts.append("")
+    if support_paths:
+        parts.append("## Support Resources (read-only)")
+        parts.append("You MAY read these support resources:")
+        for support in support_paths:
+            parts.append(f"- `{support}`")
+        parts.append(
+            "You MUST NOT modify, delete, or rename any support resource path listed above."
+        )
+        parts.append("")
     if extension_context:
         parts.append("## Extension Context")
         parts.append("This idea extends a completed parent bundle.")
@@ -347,6 +385,9 @@ def make_bundle(
     idea_path = resolve_path_maybe_relative(idea_path, repo_root=repo_root)
     idea_text = idea_path.read_text(encoding="utf-8")
     idea_slug = slug_component(idea_path.stem, default="idea")
+    support_resources = extract_support_resources(idea_text)
+    support_paths_abs = _resolve_support_paths(idea_path, support_resources)
+    support_paths_meta = [_path_for_meta(p, repo_root) for p in support_paths_abs]
     extension_context: dict[str, str] | None = None
     parent_bundle_dir: Path | None = None
     parent_bundle_meta: dict[str, Any] | None = None
@@ -383,6 +424,7 @@ def make_bundle(
         bundle_rel=str((Path("bundles") / bid).as_posix()),
         idea_slug=idea_slug,
         extension_context=extension_context,
+        support_paths=support_paths_meta,
     )
 
     save_text(prompt + "\n", bdir / "prompt.md")
@@ -394,6 +436,7 @@ def make_bundle(
         "bundle_dir": str((Path("bundles")/bid).as_posix()),
         "repo_head": git_head(repo_root),
         "idea_sha256": sha256_text(idea_text),
+        "support_paths": support_paths_meta,
     }
     if parent_bundle_dir is not None and parent_bundle_meta is not None and parent_run_dir is not None:
         meta.update(

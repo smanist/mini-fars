@@ -54,3 +54,19 @@ with a hard timeout equal to `run.walltime_minutes`.
 
 For extension bundles, the parent run directory is enforced read-only during `mini-fars run`
 and `mini-fars auto`.
+
+## Optional support resources in idea.md
+
+You can provide additional read-only context files/directories in the idea file:
+
+```markdown
+## Support Resources
+- data/problem_instance.json
+- ../math/derivation.md
+```
+
+- Paths are parsed as bullet entries under `## Support Resources`.
+- Relative paths are resolved against the idea file directory.
+- `mini-fars bundle` fails fast if a listed support path does not exist.
+- Listed support resources are treated as read-only during `mini-fars codex`,
+  `mini-fars auto`, and `mini-fars run`.

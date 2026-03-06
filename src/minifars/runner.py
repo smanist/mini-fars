@@ -15,8 +15,9 @@ from .utils import (
     load_bundle_meta,
     load_yaml,
     now_id,
-    parent_run_dir_from_bundle_meta,
-    snapshot_file_tree,
+    readonly_targets_from_bundle_meta,
+    snapshot_readonly_targets,
+    validate_readonly_targets,
 )
 
 def _ensure_dir(path: Path, fallback: Path) -> Path:
@@ -161,10 +162,9 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
     idea_slug = idea_slug_from_bundle(bundle_dir=bundle_dir, repo_root=repo_root, default="idea")
     before_run_dirs = _list_dir_names(runs_dir)
     runner_log = runs_dir / f"{idea_slug}_runner_{now_id()}.log"
-    parent_run_dir = parent_run_dir_from_bundle_meta(bundle_dir=bundle_dir, repo_root=repo_root)
-    parent_snapshot_before = snapshot_file_tree(parent_run_dir) if parent_run_dir else {}
-    if parent_run_dir and not parent_run_dir.is_dir():
-        raise FileNotFoundError(f"Parent run directory does not exist: {parent_run_dir}")
+    readonly_targets = readonly_targets_from_bundle_meta(bundle_dir=bundle_dir, repo_root=repo_root)
+    validate_readonly_targets(readonly_targets)
+    parent_snapshot_before = snapshot_readonly_targets(readonly_targets) if readonly_targets else {}
 
     print("=" * 80)
     print("mini-fars run")
@@ -217,14 +217,14 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
         finally:
             f.flush()
 
-    if parent_run_dir:
-        parent_snapshot_after = snapshot_file_tree(parent_run_dir)
+    if readonly_targets:
+        parent_snapshot_after = snapshot_readonly_targets(readonly_targets)
         parent_changes = diff_file_snapshots(parent_snapshot_before, parent_snapshot_after)
         if parent_changes:
             preview = "; ".join(parent_changes[:8])
             raise RuntimeError(
-                "Parent run directory was modified (read-only violation): "
-                f"{parent_run_dir}. Changes: {preview}"
+                "Read-only resources were modified (read-only violation). "
+                + f"Targets: {', '.join(str(p) for p in readonly_targets)}. Changes: {preview}"
             )
 
     new_run_dir = _detect_new_run_dir(runs_dir=runs_dir, before_names=before_run_dirs, idea_slug=idea_slug)
