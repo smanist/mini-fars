@@ -44,7 +44,7 @@ def _run_codex(prompt_path: Path, repo_root: Path, full_auto: bool = True) -> No
             + p.stderr.decode("utf-8", errors="replace")
         )
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="mini-fars")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -53,8 +53,15 @@ def main():
     ap_a.add_argument("--retries", type=int, default=2)
     ap_a.set_defaults(cmd="auto")
 
-    ap_b = sub.add_parser("bundle", help="Generate bundles/<id>/prompt.md; default next step is `mini-fars auto`.")
-    ap_b.add_argument("--idea", required=True)
+    ap_b = sub.add_parser(
+        "bundle",
+        help="Generate bundles/<id>/prompt.md from --idea, or create extension bundles via --extend/--from-bundle.",
+    )
+    group = ap_b.add_mutually_exclusive_group(required=True)
+    group.add_argument("--idea", help="Create a root bundle from an idea file.")
+    group.add_argument("--extend", help="Create an extension bundle from a new idea file.")
+    ap_b.add_argument("--from-bundle", help="Parent bundle path (required with --extend).")
+    ap_b.add_argument("--from-run", help="Optional parent run path override (used with --extend).")
     ap_b.set_defaults(cmd="bundle")
 
     ap_x = sub.add_parser("codex", help="Run Codex CLI non-interactively on bundles/<id>/prompt.md")
@@ -69,12 +76,43 @@ def main():
     ap_c = sub.add_parser("check", help="Check latest run outputs for completeness using plan.artifacts.")
     ap_c.add_argument("--bundle", required=True)
     ap_c.set_defaults(cmd="check")
+    return ap
+
+
+def resolve_bundle_request(args: argparse.Namespace) -> tuple[Path, Path | None, Path | None]:
+    if args.extend and not args.from_bundle:
+        raise SystemExit("--from-bundle is required with --extend.")
+    if args.from_bundle and not args.extend:
+        raise SystemExit("--from-bundle can only be used with --extend.")
+    if args.from_run and not args.extend:
+        raise SystemExit("--from-run can only be used with --extend.")
+
+    idea_arg = args.extend if args.extend else args.idea
+    if not idea_arg:
+        raise SystemExit("Either --idea or --extend is required.")
+
+    return (
+        Path(idea_arg),
+        Path(args.from_bundle) if args.from_bundle else None,
+        Path(args.from_run) if args.from_run else None,
+    )
+
+
+def main():
+    ap = build_parser()
 
     args = ap.parse_args()
     repo_root = Path.cwd()
 
     if args.cmd == "bundle":
-        bdir = make_bundle(repo_root, idea_path=Path(args.idea), bundles_root=repo_root / "bundles")
+        idea_path, extend_from_bundle, extend_from_run = resolve_bundle_request(args)
+        bdir = make_bundle(
+            repo_root,
+            idea_path=idea_path,
+            bundles_root=repo_root / "bundles",
+            extend_from_bundle=extend_from_bundle,
+            extend_from_run=extend_from_run,
+        )
         print(f"Bundle created: {bdir}")
         print(f"Run Auto (recommended): mini-fars auto --bundle {bdir}")
         print(f"Manual fallback: mini-fars codex --bundle {bdir}")

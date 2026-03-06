@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 from minifars.auto import (
@@ -10,13 +11,15 @@ from minifars.auto import (
     _extract_verify_cmds,
     _progress_line_from_event,
     _reload_milestone,
+    _run_cmd_guarded,
     _validate_user_milestones,
 )
-from minifars.bundles import build_prompt
+from minifars.bundles import build_prompt, make_bundle
 from minifars.checks import latest_run_dir
+from minifars.cli import build_parser, resolve_bundle_request
 from minifars.idea_milestones import extract_idea_milestones
-from minifars.runner import _build_run_env, _font_cache_ready
-from minifars.utils import idea_slug_from_bundle
+from minifars.runner import _build_run_env, _font_cache_ready, run_bundle
+from minifars.utils import RUN_META_FILENAME, idea_slug_from_bundle
 
 
 IDEA_WITH_MILESTONES = """# Title: Example
@@ -234,3 +237,222 @@ def test_reload_milestone_reads_latest_plan_version(tmp_path) -> None:
     )
     ms2 = _reload_milestone(plan_path, ms_id="U1", fallback=fallback)
     assert ms2.get("goal") == "second"
+
+
+def _write_valid_parent_run(run_dir: Path) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "metrics.json").write_text(json.dumps({"score": 1.0}), encoding="utf-8")
+    (run_dir / "report.md").write_text("# report\n", encoding="utf-8")
+
+
+def _write_parent_bundle(repo_root: Path, bundle_id: str, idea_slug: str = "idea_a") -> Path:
+    bdir = repo_root / "bundles" / bundle_id
+    bdir.mkdir(parents=True, exist_ok=True)
+    (bdir / "meta.json").write_text(
+        json.dumps(
+            {
+                "bundle_id": bundle_id,
+                "idea_path": str(repo_root / "ideas" / f"{idea_slug}.md"),
+                "idea_slug": idea_slug,
+                "bundle_dir": f"bundles/{bundle_id}",
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (bdir / "plan.generated.yaml").write_text(
+        "artifacts:\n"
+        "  runs_dir: runs\n"
+        "  required_files:\n"
+        "    - metrics.json\n"
+        "    - report.md\n"
+        "  optional_globs:\n"
+        "    - figures/*.png\n",
+        encoding="utf-8",
+    )
+    return bdir
+
+
+def test_bundle_parser_extend_and_idea_are_mutually_exclusive() -> None:
+    parser = build_parser()
+    try:
+        parser.parse_args(["bundle", "--idea", "a.md", "--extend", "b.md"])
+    except SystemExit as e:
+        assert e.code != 0
+        return
+    raise AssertionError("Expected parser failure for mutually exclusive --idea/--extend")
+
+
+def test_resolve_bundle_request_requires_from_bundle_with_extend() -> None:
+    parser = build_parser()
+    ns = parser.parse_args(["bundle", "--extend", "idea_b.md"])
+    try:
+        resolve_bundle_request(ns)
+    except SystemExit as e:
+        assert "--from-bundle is required with --extend." in str(e)
+        return
+    raise AssertionError("Expected SystemExit for missing --from-bundle")
+
+
+def test_make_bundle_extension_prefers_tagged_parent_run(tmp_path) -> None:
+    repo_root = tmp_path
+    (repo_root / "ideas").mkdir(parents=True, exist_ok=True)
+    (repo_root / "ideas" / "idea_b.md").write_text("# Title: B\n", encoding="utf-8")
+    parent_bundle = _write_parent_bundle(repo_root, "A001", idea_slug="idea_a")
+    runs = repo_root / "runs"
+    tagged = runs / "idea_a_run_tagged"
+    legacy_newer = runs / "idea_a_run_newer"
+    _write_valid_parent_run(tagged)
+    _write_valid_parent_run(legacy_newer)
+    (tagged / RUN_META_FILENAME).write_text(
+        json.dumps({"bundle_id": "A001", "bundle_dir": "bundles/A001"}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    os.utime(tagged, (1000, 1000))
+    os.utime(legacy_newer, (2000, 2000))
+
+    out = make_bundle(
+        repo_root=repo_root,
+        idea_path=repo_root / "ideas" / "idea_b.md",
+        bundles_root=repo_root / "bundles",
+        extend_from_bundle=parent_bundle,
+    )
+    meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
+    prompt = (out / "prompt.md").read_text(encoding="utf-8")
+
+    assert meta["is_extension"] is True
+    assert meta["parent_bundle"] == "bundles/A001"
+    assert meta["parent_bundle_id"] == "A001"
+    assert meta["parent_run_dir"] == "runs/idea_a_run_tagged"
+    assert "## Extension Context" in prompt
+    assert "Parent run (default reference): `runs/idea_a_run_tagged`" in prompt
+    assert "MUST NOT modify, delete, or rename anything under the parent run directory." in prompt
+
+
+def test_make_bundle_extension_fails_without_valid_parent_run(tmp_path) -> None:
+    repo_root = tmp_path
+    (repo_root / "ideas").mkdir(parents=True, exist_ok=True)
+    (repo_root / "ideas" / "idea_b.md").write_text("# Title: B\n", encoding="utf-8")
+    parent_bundle = _write_parent_bundle(repo_root, "A002", idea_slug="idea_a")
+    (repo_root / "runs").mkdir(parents=True, exist_ok=True)
+
+    try:
+        make_bundle(
+            repo_root=repo_root,
+            idea_path=repo_root / "ideas" / "idea_b.md",
+            bundles_root=repo_root / "bundles",
+            extend_from_bundle=parent_bundle,
+        )
+    except RuntimeError as e:
+        assert "No valid completed runs found for parent bundle" in str(e)
+        return
+    raise AssertionError("Expected RuntimeError for missing valid parent run")
+
+
+def test_make_bundle_extension_from_run_override(tmp_path) -> None:
+    repo_root = tmp_path
+    (repo_root / "ideas").mkdir(parents=True, exist_ok=True)
+    (repo_root / "ideas" / "idea_b.md").write_text("# Title: B\n", encoding="utf-8")
+    parent_bundle = _write_parent_bundle(repo_root, "A003", idea_slug="idea_a")
+    override_run = repo_root / "runs" / "manual_override"
+    _write_valid_parent_run(override_run)
+
+    out = make_bundle(
+        repo_root=repo_root,
+        idea_path=repo_root / "ideas" / "idea_b.md",
+        bundles_root=repo_root / "bundles",
+        extend_from_bundle=parent_bundle,
+        extend_from_run=override_run,
+    )
+    meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
+    assert meta["parent_run_dir"] == "runs/manual_override"
+
+
+def test_run_bundle_writes_run_meta_for_new_run_dir(tmp_path) -> None:
+    repo_root = tmp_path
+    bundle = repo_root / "bundles" / "B100"
+    bundle.mkdir(parents=True, exist_ok=True)
+    (bundle / "meta.json").write_text(
+        json.dumps(
+            {
+                "bundle_id": "B100",
+                "bundle_dir": "bundles/B100",
+                "idea_slug": "idea_b",
+                "idea_path": "ideas/idea_b.md",
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (bundle / "plan.generated.yaml").write_text(
+        "run:\n"
+        "  walltime_minutes: 1\n"
+        "  command: >-\n"
+        f"    {sys.executable} -c \"from pathlib import Path; d=Path('runs/idea_b_run_test'); d.mkdir(parents=True, exist_ok=True); (d/'metrics.json').write_text('{{\\\"score\\\":1.0}}', encoding='utf-8'); (d/'report.md').write_text('ok', encoding='utf-8')\"\n"
+        "artifacts:\n"
+        "  runs_dir: runs\n"
+        "  required_files:\n"
+        "    - metrics.json\n"
+        "    - report.md\n",
+        encoding="utf-8",
+    )
+    run_bundle(repo_root=repo_root, bundle_dir=bundle)
+    run_meta = repo_root / "runs" / "idea_b_run_test" / RUN_META_FILENAME
+    assert run_meta.exists()
+    payload = json.loads(run_meta.read_text(encoding="utf-8"))
+    assert payload["bundle_id"] == "B100"
+    assert payload["bundle_dir"] == "bundles/B100"
+
+
+def test_run_bundle_readonly_parent_guard_blocks_mutation(tmp_path) -> None:
+    repo_root = tmp_path
+    parent_run = repo_root / "runs" / "idea_a_run_parent"
+    _write_valid_parent_run(parent_run)
+    bundle = repo_root / "bundles" / "B200"
+    bundle.mkdir(parents=True, exist_ok=True)
+    (bundle / "meta.json").write_text(
+        json.dumps(
+            {
+                "bundle_id": "B200",
+                "bundle_dir": "bundles/B200",
+                "idea_slug": "idea_b",
+                "idea_path": "ideas/idea_b.md",
+                "is_extension": True,
+                "parent_run_dir": "runs/idea_a_run_parent",
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (bundle / "plan.generated.yaml").write_text(
+        "run:\n"
+        "  walltime_minutes: 1\n"
+        "  command: >-\n"
+        f"    {sys.executable} -c \"from pathlib import Path; Path('runs/idea_a_run_parent/metrics.json').write_text('{{\\\"score\\\":2.0}}', encoding='utf-8')\"\n",
+        encoding="utf-8",
+    )
+
+    try:
+        run_bundle(repo_root=repo_root, bundle_dir=bundle)
+    except RuntimeError as e:
+        assert "Parent run directory was modified" in str(e)
+        return
+    raise AssertionError("Expected parent read-only guard failure")
+
+
+def test_run_cmd_guarded_blocks_parent_run_mutation(tmp_path) -> None:
+    parent_run = tmp_path / "runs" / "parent"
+    _write_valid_parent_run(parent_run)
+    cmd = (
+        f"{sys.executable} -c \"from pathlib import Path; "
+        "Path('runs/parent/report.md').write_text('mutated', encoding='utf-8')\""
+    )
+    try:
+        _run_cmd_guarded(cmd, cwd=tmp_path, timeout_sec=10, parent_run_dir=parent_run)
+    except RuntimeError as e:
+        assert "Parent run directory was modified during verify command" in str(e)
+        return
+    raise AssertionError("Expected parent read-only guard failure in auto verify command")

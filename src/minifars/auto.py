@@ -8,7 +8,15 @@ from pathlib import Path
 from typing import Any
 
 from .idea_milestones import IdeaMilestone, extract_idea_milestones
-from .utils import idea_slug_from_bundle, load_bundle_meta, load_yaml, now_id
+from .utils import (
+    diff_file_snapshots,
+    idea_slug_from_bundle,
+    load_bundle_meta,
+    load_yaml,
+    now_id,
+    parent_run_dir_from_bundle_meta,
+    snapshot_file_tree,
+)
 
 def _require_codex_cli() -> None:
     from shutil import which
@@ -146,6 +154,49 @@ def _run_codex_exec(
 
     if p.returncode != 0:
         raise RuntimeError(f"codex exec failed (see {progress_log} and {events_jsonl})")
+
+
+def _assert_parent_run_unchanged(parent_run_dir: Path | None, before: dict[str, str], context: str) -> None:
+    if parent_run_dir is None:
+        return
+    after = snapshot_file_tree(parent_run_dir)
+    changes = diff_file_snapshots(before, after)
+    if not changes:
+        return
+    preview = "; ".join(changes[:8])
+    raise RuntimeError(
+        f"Parent run directory was modified during {context}: {parent_run_dir}. "
+        f"Changes: {preview}"
+    )
+
+
+def _run_codex_exec_guarded(
+    prompt_text: str,
+    repo_root: Path,
+    events_jsonl: Path,
+    progress_log: Path,
+    *,
+    full_auto: bool,
+    label: str | None,
+    parent_run_dir: Path | None,
+) -> None:
+    before = snapshot_file_tree(parent_run_dir) if parent_run_dir else {}
+    _run_codex_exec(
+        prompt_text,
+        repo_root,
+        events_jsonl,
+        progress_log,
+        full_auto=full_auto,
+        label=label,
+    )
+    _assert_parent_run_unchanged(parent_run_dir, before, context=f"codex exec ({label or 'unlabeled'})")
+
+
+def _run_cmd_guarded(cmd: str, cwd: Path, timeout_sec: int, parent_run_dir: Path | None) -> tuple[int, str]:
+    before = snapshot_file_tree(parent_run_dir) if parent_run_dir else {}
+    rc, out = _run_cmd(cmd, cwd=cwd, timeout_sec=timeout_sec)
+    _assert_parent_run_unchanged(parent_run_dir, before, context=f"verify command `{cmd}`")
+    return rc, out
 
 def _read_prompt(bundle_dir: Path) -> str:
     return (bundle_dir / "prompt.md").read_text(encoding="utf-8")
@@ -361,6 +412,9 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
     idea_slug = idea_slug_from_bundle(bundle_dir=bundle_dir, repo_root=repo_root, default="idea")
     run_dir = (repo_root / "runs" / f"{idea_slug}_auto_{run_id}")
     run_dir.mkdir(parents=True, exist_ok=True)
+    parent_run_dir = parent_run_dir_from_bundle_meta(bundle_dir=bundle_dir, repo_root=repo_root)
+    if parent_run_dir and not parent_run_dir.is_dir():
+        raise FileNotFoundError(f"Parent run directory does not exist: {parent_run_dir}")
 
     events_jsonl = run_dir / "codex.events.jsonl"
     progress_log = run_dir / "codex.progress.log"
@@ -369,13 +423,14 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
     phase_a_prompt = _phase_a_prompt(base_prompt, bundle_dir)
 
     # Phase A: create/repair plan until it validates.
-    _run_codex_exec(
+    _run_codex_exec_guarded(
         phase_a_prompt,
         repo_root,
         events_jsonl,
         progress_log,
         full_auto=True,
         label="phase_a_init",
+        parent_run_dir=parent_run_dir,
     )
 
     idea_milestones = _load_idea_milestones(bundle_dir, repo_root)
@@ -389,13 +444,14 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
                 phase_a_prompt,
                 f"plan.generated.yaml is missing at {plan_path}. Create it.",
             )
-            _run_codex_exec(
+            _run_codex_exec_guarded(
                 prompt,
                 repo_root,
                 events_jsonl,
                 progress_log,
                 full_auto=True,
                 label=f"phase_a_missing_plan_retry{attempt + 1}",
+                parent_run_dir=parent_run_dir,
             )
             continue
 
@@ -411,13 +467,14 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
                 + str(e)
                 + "\nFix ONLY milestone structure and verify commands.",
             )
-            _run_codex_exec(
+            _run_codex_exec_guarded(
                 prompt,
                 repo_root,
                 events_jsonl,
                 progress_log,
                 full_auto=True,
                 label=f"phase_a_validation_retry{attempt + 1}",
+                parent_run_dir=parent_run_dir,
             )
             continue
 
@@ -449,13 +506,14 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
         if not verify_cmds:
             continue
 
-        _run_codex_exec(
+        _run_codex_exec_guarded(
             ms_prompt,
             repo_root,
             events_jsonl,
             progress_log,
             full_auto=True,
             label=f"milestone_{ms_id}_attempt0",
+            parent_run_dir=parent_run_dir,
         )
 
         for attempt in range(max_retries_per_milestone + 1):
@@ -473,13 +531,14 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
                     _milestone_prompt(base_prompt, ms_current, idx=idx, total=len(milestones)),
                     failures[0],
                 )
-                _run_codex_exec(
+                _run_codex_exec_guarded(
                     prompt,
                     repo_root,
                     events_jsonl,
                     progress_log,
                     full_auto=True,
                     label=f"milestone_{ms_id}_retry{attempt + 1}",
+                    parent_run_dir=parent_run_dir,
                 )
                 continue
 
@@ -487,7 +546,12 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
             failures: list[str] = []
             verify_chunks: list[str] = []
             for vcmd in verify_cmds:
-                rc, out = _run_cmd(vcmd, cwd=repo_root, timeout_sec=120)  # keep small, per verify
+                rc, out = _run_cmd_guarded(
+                    vcmd,
+                    cwd=repo_root,
+                    timeout_sec=120,
+                    parent_run_dir=parent_run_dir,
+                )  # keep small, per verify
                 verify_chunks.append(f"$ {vcmd}\n(exit {rc})\n{out}")
                 if rc != 0:
                     failures.append(f"$ {vcmd}\n(exit {rc})\n{out}")
@@ -511,13 +575,14 @@ def auto_bundle(repo_root: Path, bundle_dir: Path, max_retries_per_milestone: in
                 _milestone_prompt(base_prompt, ms_current, idx=idx, total=len(milestones)),
                 feedback,
             )
-            _run_codex_exec(
+            _run_codex_exec_guarded(
                 prompt,
                 repo_root,
                 events_jsonl,
                 progress_log,
                 full_auto=True,
                 label=f"milestone_{ms_id}_retry{attempt + 1}",
+                parent_run_dir=parent_run_dir,
             )
 
     return run_dir

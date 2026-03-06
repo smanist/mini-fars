@@ -22,6 +22,11 @@ git commit -m "mini-fars scaffold"
 
 mini-fars bundle --idea ideas/example_idea.md
 
+# Extension workflow (idea B extends completed idea A):
+# mini-fars bundle --extend ideas/idea_b.md --from-bundle bundles/<idea_a_bundle_id>
+# Optional explicit parent run override:
+# mini-fars bundle --extend ideas/idea_b.md --from-bundle bundles/<idea_a_bundle_id> --from-run runs/<idea_a_run_dir>
+
 # Recommended default path:
 mini-fars auto --bundle bundles/<id>
 
@@ -43,3 +48,6 @@ Outputs should be written by your experiment code under:
 
 It reads `bundles/<id>/plan.generated.yaml` and executes `run.command` (a shell command)
 with a hard timeout equal to `run.walltime_minutes`.
+
+For extension bundles, the parent run directory is enforced read-only during `mini-fars run`
+and `mini-fars auto`.

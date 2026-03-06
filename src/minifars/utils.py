@@ -2,12 +2,14 @@ from __future__ import annotations
 import json
 import re
 import time
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict
 import yaml
 
 _SLUG_PART_RE = re.compile(r"[^A-Za-z0-9]+")
+RUN_META_FILENAME = "run.meta.json"
 
 def load_yaml(path: str | Path) -> Dict[str, Any]:
     with open(path, "r", encoding="utf-8") as f:
@@ -47,6 +49,13 @@ def load_bundle_meta(bundle_dir: str | Path) -> Dict[str, Any]:
     return raw
 
 
+def resolve_path_maybe_relative(path_raw: str | Path, repo_root: str | Path | None = None) -> Path:
+    path = Path(path_raw)
+    if not path.is_absolute() and repo_root is not None:
+        path = Path(repo_root) / path
+    return path
+
+
 def idea_slug_from_bundle(
     bundle_dir: str | Path,
     repo_root: str | Path | None = None,
@@ -60,14 +69,70 @@ def idea_slug_from_bundle(
 
     idea_path_raw = str(meta.get("idea_path", "")).strip()
     if idea_path_raw:
-        idea_path = Path(idea_path_raw)
-        if not idea_path.is_absolute() and repo_root is not None:
-            idea_path = Path(repo_root) / idea_path
+        idea_path = resolve_path_maybe_relative(idea_path_raw, repo_root=repo_root)
         stem = (idea_path.stem or "").strip()
         if stem:
             return slug_component(stem, default=default)
 
     return slug_component(default, default="idea")
+
+
+def bundle_id_from_bundle_dir(bundle_dir: str | Path) -> str:
+    meta = load_bundle_meta(bundle_dir)
+    bid = str(meta.get("bundle_id", "")).strip()
+    if bid:
+        return bid
+    return Path(bundle_dir).name
+
+
+def parent_run_dir_from_bundle_meta(bundle_dir: str | Path, repo_root: str | Path | None = None) -> Path | None:
+    meta = load_bundle_meta(bundle_dir)
+    raw = str(meta.get("parent_run_dir", "")).strip()
+    if not raw:
+        return None
+    return resolve_path_maybe_relative(raw, repo_root=repo_root)
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def snapshot_file_tree(root: str | Path) -> dict[str, str]:
+    base = Path(root)
+    if not base.exists() or not base.is_dir():
+        return {}
+    out: dict[str, str] = {}
+    for p in sorted(base.rglob("*")):
+        if not p.is_file():
+            continue
+        try:
+            rel = str(p.relative_to(base).as_posix())
+            out[rel] = _sha256_file(p)
+        except Exception:
+            continue
+    return out
+
+
+def diff_file_snapshots(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    changed: list[str] = []
+    keys = sorted(set(before) | set(after))
+    for k in keys:
+        if k not in before:
+            changed.append(f"+ {k}")
+            continue
+        if k not in after:
+            changed.append(f"- {k}")
+            continue
+        if before[k] != after[k]:
+            changed.append(f"~ {k}")
+    return changed
 
 
 def now_id() -> str:

@@ -1,12 +1,23 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-from .utils import idea_slug_from_bundle, load_yaml, now_id
+from .utils import (
+    RUN_META_FILENAME,
+    bundle_id_from_bundle_dir,
+    diff_file_snapshots,
+    idea_slug_from_bundle,
+    load_bundle_meta,
+    load_yaml,
+    now_id,
+    parent_run_dir_from_bundle_meta,
+    snapshot_file_tree,
+)
 
 def _ensure_dir(path: Path, fallback: Path) -> Path:
     """
@@ -81,6 +92,45 @@ def _prewarm_matplotlib_cache(env: dict[str, str], cwd_path: Path) -> bool:
     return p.returncode == 0
 
 
+def _path_for_meta(path: Path, repo_root: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(repo_root.resolve()).as_posix())
+    except Exception:
+        return str(path.resolve())
+
+
+def _list_dir_names(path: Path) -> set[str]:
+    try:
+        return {p.name for p in path.iterdir() if p.is_dir()}
+    except Exception:
+        return set()
+
+
+def _detect_new_run_dir(runs_dir: Path, before_names: set[str], idea_slug: str) -> Path | None:
+    after_dirs = [p for p in runs_dir.iterdir() if p.is_dir()]
+    new_dirs = [p for p in after_dirs if p.name not in before_names]
+    if len(new_dirs) == 1:
+        return new_dirs[0]
+    if len(new_dirs) > 1:
+        return max(new_dirs, key=lambda p: (p.stat().st_mtime, p.name))
+
+    prefixed = [p for p in after_dirs if p.name.startswith(f"{idea_slug}_run_")]
+    if not prefixed:
+        return None
+    return max(prefixed, key=lambda p: (p.stat().st_mtime, p.name))
+
+
+def _write_run_meta(run_dir: Path, bundle_dir: Path, repo_root: Path) -> None:
+    bundle_meta = load_bundle_meta(bundle_dir)
+    payload = {
+        "bundle_id": bundle_id_from_bundle_dir(bundle_dir),
+        "bundle_dir": _path_for_meta(bundle_dir, repo_root),
+        "idea_slug": str(bundle_meta.get("idea_slug", "")).strip() or idea_slug_from_bundle(bundle_dir, repo_root=repo_root),
+    }
+    run_meta_path = run_dir / RUN_META_FILENAME
+    run_meta_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
 def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
     plan_path = bundle_dir / "plan.generated.yaml"
     if not plan_path.exists():
@@ -109,7 +159,12 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
     runs_dir = repo_root / plan.get("artifacts", {}).get("runs_dir", "runs")
     runs_dir.mkdir(parents=True, exist_ok=True)
     idea_slug = idea_slug_from_bundle(bundle_dir=bundle_dir, repo_root=repo_root, default="idea")
+    before_run_dirs = _list_dir_names(runs_dir)
     runner_log = runs_dir / f"{idea_slug}_runner_{now_id()}.log"
+    parent_run_dir = parent_run_dir_from_bundle_meta(bundle_dir=bundle_dir, repo_root=repo_root)
+    parent_snapshot_before = snapshot_file_tree(parent_run_dir) if parent_run_dir else {}
+    if parent_run_dir and not parent_run_dir.is_dir():
+        raise FileNotFoundError(f"Parent run directory does not exist: {parent_run_dir}")
 
     print("=" * 80)
     print("mini-fars run")
@@ -161,6 +216,20 @@ def run_bundle(repo_root: Path, bundle_dir: Path) -> None:
             raise RuntimeError(f"Command timed out after {timeout_sec}s (see {runner_log})")
         finally:
             f.flush()
+
+    if parent_run_dir:
+        parent_snapshot_after = snapshot_file_tree(parent_run_dir)
+        parent_changes = diff_file_snapshots(parent_snapshot_before, parent_snapshot_after)
+        if parent_changes:
+            preview = "; ".join(parent_changes[:8])
+            raise RuntimeError(
+                "Parent run directory was modified (read-only violation): "
+                f"{parent_run_dir}. Changes: {preview}"
+            )
+
+    new_run_dir = _detect_new_run_dir(runs_dir=runs_dir, before_names=before_run_dirs, idea_slug=idea_slug)
+    if new_run_dir is not None:
+        _write_run_meta(new_run_dir, bundle_dir=bundle_dir, repo_root=repo_root)
 
     if rc != expected:
         raise RuntimeError(

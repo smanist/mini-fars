@@ -3,9 +3,21 @@ from pathlib import Path
 import json
 import hashlib
 import subprocess
+from typing import Any
 
+from .checks import check_run
 from .idea_milestones import extract_idea_milestones
-from .utils import now_id, save_text, slug_component
+from .utils import (
+    RUN_META_FILENAME,
+    bundle_id_from_bundle_dir,
+    idea_slug_from_bundle,
+    load_bundle_meta,
+    load_yaml,
+    now_id,
+    resolve_path_maybe_relative,
+    save_text,
+    slug_component,
+)
 
 EXCLUDE_DIRS = {".venv", "__pycache__", "runs", "bundles", ".git"}
 
@@ -28,6 +40,83 @@ def git_head(repo_root: Path) -> str | None:
         return p.stdout.decode().strip()
     except Exception:
         return None
+
+
+def _path_for_meta(path: Path, repo_root: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(repo_root.resolve()).as_posix())
+    except Exception:
+        return str(path.resolve())
+
+
+def _latest_by_mtime(paths: list[Path]) -> Path | None:
+    if not paths:
+        return None
+    return max(paths, key=lambda p: (p.stat().st_mtime, p.name))
+
+
+def _resolve_parent_run_dir(
+    repo_root: Path,
+    parent_bundle_dir: Path,
+    parent_plan: dict[str, Any],
+    from_run: Path | None,
+) -> Path:
+    artifacts = parent_plan.get("artifacts", {})
+    runs_dir_raw = artifacts.get("runs_dir", "runs")
+    runs_root = resolve_path_maybe_relative(runs_dir_raw, repo_root=repo_root)
+    required = list(artifacts.get("required_files", ["metrics.json", "report.md"]))
+    optional = list(artifacts.get("optional_globs", ["figures/*.png"]))
+
+    if from_run is not None:
+        run_dir = resolve_path_maybe_relative(from_run, repo_root=repo_root)
+        if not run_dir.is_dir():
+            raise FileNotFoundError(f"--from-run is not a directory: {run_dir}")
+        problems = check_run(run_dir, required_files=required, optional_globs=optional)
+        if problems:
+            raise ValueError("--from-run does not satisfy parent artifact checks: " + "; ".join(problems))
+        return run_dir
+
+    if not runs_root.is_dir():
+        raise FileNotFoundError(f"Parent runs directory does not exist: {runs_root}")
+
+    parent_bundle_id = bundle_id_from_bundle_dir(parent_bundle_dir)
+    parent_bundle_meta_path = _path_for_meta(parent_bundle_dir, repo_root)
+    parent_bundle_abs = str(parent_bundle_dir.resolve())
+    parent_idea_slug = idea_slug_from_bundle(parent_bundle_dir, repo_root=repo_root, default="idea")
+
+    tagged_valid: list[Path] = []
+    legacy_valid: list[Path] = []
+    for run_dir in runs_root.iterdir():
+        if not run_dir.is_dir():
+            continue
+        problems = check_run(run_dir, required_files=required, optional_globs=optional)
+        if problems:
+            continue
+
+        run_meta_path = run_dir / RUN_META_FILENAME
+        if run_meta_path.exists():
+            try:
+                run_meta = json.loads(run_meta_path.read_text(encoding="utf-8"))
+            except Exception:
+                run_meta = {}
+            if isinstance(run_meta, dict):
+                meta_bid = str(run_meta.get("bundle_id", "")).strip()
+                meta_bdir = str(run_meta.get("bundle_dir", "")).strip()
+                meta_bdir_abs = str(resolve_path_maybe_relative(meta_bdir, repo_root=repo_root).resolve()) if meta_bdir else ""
+                if meta_bid == parent_bundle_id or meta_bdir == parent_bundle_meta_path or meta_bdir_abs == parent_bundle_abs:
+                    tagged_valid.append(run_dir)
+                    continue
+
+        if run_dir.name.startswith(f"{parent_idea_slug}_run_"):
+            legacy_valid.append(run_dir)
+
+    selected = _latest_by_mtime(tagged_valid) or _latest_by_mtime(legacy_valid)
+    if selected is None:
+        raise RuntimeError(
+            f"No valid completed runs found for parent bundle {parent_bundle_dir}. "
+            f"Expected at least one run under {runs_root} passing parent artifact checks."
+        )
+    return selected
 
 PLAN_SCHEMA_DOC = """# plan.generated.yaml schema (generic)
 
@@ -61,7 +150,13 @@ plots: {...}                       # what plots to generate
 notes: <string>                    # optional
 """
 
-def build_prompt(repo_root: Path, idea_text: str, bundle_rel: str, idea_slug: str = "idea") -> str:
+def build_prompt(
+    repo_root: Path,
+    idea_text: str,
+    bundle_rel: str,
+    idea_slug: str = "idea",
+    extension_context: dict[str, str] | None = None,
+) -> str:
     tree = repo_tree(repo_root)
     user_milestones = extract_idea_milestones(idea_text)
     idea_slug = slug_component(idea_slug, default="idea")
@@ -129,6 +224,19 @@ def build_prompt(repo_root: Path, idea_text: str, bundle_rel: str, idea_slug: st
     parts.append(PLAN_SCHEMA_DOC.rstrip())
     parts.append("```")
     parts.append("")
+    if extension_context:
+        parent_bundle = extension_context.get("parent_bundle", "")
+        parent_run_dir = extension_context.get("parent_run_dir", "")
+        parts.append("## Extension Context")
+        parts.append("This idea extends a completed parent bundle.")
+        if parent_bundle:
+            parts.append(f"- Parent bundle: `{parent_bundle}`")
+        if parent_run_dir:
+            parts.append(f"- Parent run (default reference): `{parent_run_dir}`")
+        parts.append("- You MAY read files from the parent run outputs.")
+        parts.append("- You MUST NOT modify, delete, or rename anything under the parent run directory.")
+        parts.append("- You MAY reuse and modify existing source code in this repository as needed.")
+        parts.append("")
     parts.append("## Plan requirements (important)")
     parts.append("The generated plan MUST include a `milestones` section.")
     parts.append("Use incremental milestones so development proceeds one step at a time.")
@@ -205,19 +313,57 @@ def build_prompt(repo_root: Path, idea_text: str, bundle_rel: str, idea_slug: st
     parts.append("Proceed to edit the repository directly. Do NOT output a patch.")
     return "\n".join(parts)
 
-def make_bundle(repo_root: Path, idea_path: Path, bundles_root: Path) -> Path:
+def make_bundle(
+    repo_root: Path,
+    idea_path: Path,
+    bundles_root: Path,
+    *,
+    extend_from_bundle: Path | None = None,
+    extend_from_run: Path | None = None,
+) -> Path:
     bundles_root.mkdir(parents=True, exist_ok=True)
     bid = now_id()
     bdir = bundles_root / bid
     bdir.mkdir(parents=True, exist_ok=False)
 
+    idea_path = resolve_path_maybe_relative(idea_path, repo_root=repo_root)
     idea_text = idea_path.read_text(encoding="utf-8")
     idea_slug = slug_component(idea_path.stem, default="idea")
+    extension_context: dict[str, str] | None = None
+    parent_bundle_dir: Path | None = None
+    parent_bundle_meta: dict[str, Any] | None = None
+    parent_run_dir: Path | None = None
+
+    if extend_from_bundle is not None:
+        parent_bundle_dir = resolve_path_maybe_relative(extend_from_bundle, repo_root=repo_root)
+        if not parent_bundle_dir.is_dir():
+            raise FileNotFoundError(f"--from-bundle does not exist: {parent_bundle_dir}")
+        parent_meta_path = parent_bundle_dir / "meta.json"
+        parent_plan_path = parent_bundle_dir / "plan.generated.yaml"
+        if not parent_meta_path.exists():
+            raise FileNotFoundError(f"Parent bundle meta.json is missing: {parent_meta_path}")
+        if not parent_plan_path.exists():
+            raise FileNotFoundError(f"Parent bundle plan.generated.yaml is missing: {parent_plan_path}")
+
+        parent_bundle_meta = load_bundle_meta(parent_bundle_dir)
+        parent_plan = load_yaml(parent_plan_path)
+        parent_run_dir = _resolve_parent_run_dir(
+            repo_root=repo_root,
+            parent_bundle_dir=parent_bundle_dir,
+            parent_plan=parent_plan,
+            from_run=extend_from_run,
+        )
+        extension_context = {
+            "parent_bundle": _path_for_meta(parent_bundle_dir, repo_root),
+            "parent_run_dir": _path_for_meta(parent_run_dir, repo_root),
+        }
+
     prompt = build_prompt(
         repo_root,
         idea_text=idea_text,
         bundle_rel=str((Path("bundles") / bid).as_posix()),
         idea_slug=idea_slug,
+        extension_context=extension_context,
     )
 
     save_text(prompt + "\n", bdir / "prompt.md")
@@ -230,5 +376,15 @@ def make_bundle(repo_root: Path, idea_path: Path, bundles_root: Path) -> Path:
         "repo_head": git_head(repo_root),
         "idea_sha256": sha256_text(idea_text),
     }
+    if parent_bundle_dir is not None and parent_bundle_meta is not None and parent_run_dir is not None:
+        meta.update(
+            {
+                "is_extension": True,
+                "parent_bundle": _path_for_meta(parent_bundle_dir, repo_root),
+                "parent_bundle_id": bundle_id_from_bundle_dir(parent_bundle_dir),
+                "parent_idea_slug": idea_slug_from_bundle(parent_bundle_dir, repo_root=repo_root, default="idea"),
+                "parent_run_dir": _path_for_meta(parent_run_dir, repo_root),
+            }
+        )
     save_text(json.dumps(meta, indent=2) + "\n", bdir / "meta.json")
     return bdir
